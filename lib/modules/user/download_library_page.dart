@@ -23,6 +23,12 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
   int _tab = 0;
   List<Map<String, dynamic>> _rows = <Map<String, dynamic>>[];
 
+  // 多选：按「具体那一行的 path」记，不按 id —— 同歌不同档能只删一条。
+  bool _selecting = false;
+  Set<String> _selected = <String>{};
+  String? _anchorPath; // 长按那行 = 区间起点
+  String? _lastPath;   // 最后点的一行 = 区间终点
+
   static const Map<String, String> _qualityLabels = <String, String>{
     '128': '标准',
     '320': '高音质',
@@ -109,7 +115,10 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
           Expanded(
             child: PageView(
               controller: _page,
-              onPageChanged: (i) => setState(() => _tab = i),
+              onPageChanged: (i) {
+                setState(() => _tab = i);
+                _exitSelect();
+              },
               children: <Widget>[
                 _pinnedPage(cs),
                 _cachePage(cs),
@@ -191,7 +200,9 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     }
     return Column(
       children: <Widget>[
-        _summary(cs, list, '清空已下载', () => _confirmClear(context, true)),
+        _selecting
+            ? _selectBar(context, cs, list)
+            : _summary(cs, list, '清空已下载', () => _confirmClear(context, true)),
         const Divider(height: 1),
         Expanded(
           child: RefreshIndicator(
@@ -223,7 +234,9 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     }
     return Column(
       children: <Widget>[
-        _summary(cs, list, '清空播放缓存', () => _confirmClear(context, false)),
+        _selecting
+            ? _selectBar(context, cs, list)
+            : _summary(cs, list, '清空播放缓存', () => _confirmClear(context, false)),
         const Divider(height: 1),
         Expanded(
           child: RefreshIndicator(
@@ -293,11 +306,19 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
   Widget _rowTile(ColorScheme cs, Map<String, dynamic> r, bool pinned) {
     final name = '${r['title'] ?? r['id'] ?? ''}';
     final artist = '${r['artist'] ?? ''}';
+    final path = '${r['path'] ?? ''}';
+    final on = _selected.contains(path);
     return ListTile(
-      leading: Icon(
-        pinned ? Icons.download_done : Icons.music_note,
-        color: cs.onSurfaceVariant,
-      ),
+      // 用图标当复选框，避免 Checkbox.onChanged 和 ListTile.onTap 双触发。
+      leading: _selecting
+          ? Icon(
+              on ? Icons.check_box : Icons.check_box_outline_blank,
+              color: on ? cs.primary : cs.onSurfaceVariant,
+            )
+          : Icon(
+              pinned ? Icons.download_done : Icons.music_note,
+              color: cs.onSurfaceVariant,
+            ),
       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         '$artist · ${_q(r['requested']?.toString())} · ${_size(r['size'])}',
@@ -305,22 +326,120 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
       ),
-      trailing: IconButton(
-        tooltip: '删除',
-        icon: const Icon(Icons.delete_outline),
-        onPressed: () => _delete(context, r),
+      onTap: _selecting ? () => _toggle(path) : null,
+      onLongPress: () => _enterSelect(path),
+      trailing: _selecting
+          ? null
+          : IconButton(
+              tooltip: '删除这一档',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _deleteOne(context, r),
+            ),
+    );
+  }
+
+  void _enterSelect(String path) {
+    if (path.isEmpty) return;
+    setState(() {
+      _selecting = true;
+      _anchorPath = path;
+      _lastPath = path;
+      _selected = <String>{path};
+    });
+  }
+
+  void _toggle(String path) {
+    if (path.isEmpty) return;
+    setState(() {
+      _lastPath = path;
+      if (_selected.contains(path)) {
+        _selected.remove(path);
+      } else {
+        _selected.add(path);
+      }
+    });
+  }
+
+  void _exitSelect() {
+    if (!_selecting && _selected.isEmpty) return;
+    setState(() {
+      _selecting = false;
+      _selected = <String>{};
+      _anchorPath = null;
+      _lastPath = null;
+    });
+  }
+
+  /// 手机没 Shift：长按定起点 → 点一下定终点 → 「选到这儿」框住整段。
+  void _selectRange(List<Map<String, dynamic>> list) {
+    final a = _anchorPath;
+    final b = _lastPath;
+    if (a == null || b == null) return;
+    final paths = list.map((r) => '${r['path'] ?? ''}').toList();
+    final i = paths.indexOf(a);
+    final j = paths.indexOf(b);
+    if (i < 0 || j < 0) return;
+    final lo = i < j ? i : j;
+    final hi = i < j ? j : i;
+    setState(() {
+      for (var k = lo; k <= hi; k++) {
+        if (paths[k].isNotEmpty) _selected.add(paths[k]);
+      }
+    });
+  }
+
+  Widget _selectBar(
+      BuildContext context, ColorScheme cs, List<Map<String, dynamic>> list) {
+    final paths = list
+        .map((r) => '${r['path'] ?? ''}')
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    final allOn = paths.isNotEmpty && _selected.containsAll(paths);
+    final n = _selected.length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Text('已选 $n 条',
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          TextButton(
+            onPressed: () => setState(() {
+              if (allOn) {
+                _selected.clear();
+              } else {
+                _selected.addAll(paths);
+              }
+            }),
+            child: Text(allOn ? '取消全选' : '全选'),
+          ),
+          TextButton(
+            onPressed: () => _selectRange(list),
+            child: const Text('选到这儿'),
+          ),
+          TextButton(
+            onPressed: n == 0 ? null : () => _confirmDeleteSelected(context),
+            child: const Text('删除'),
+          ),
+          IconButton(
+            tooltip: '退出多选',
+            onPressed: _exitSelect,
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ],
       ),
     );
   }
 
-  Future<void> _delete(BuildContext context, Map<String, dynamic> r) async {
-    final id = '${r['id'] ?? ''}';
-    if (id.isEmpty) return;
+  Future<void> _confirmDeleteSelected(BuildContext context) async {
+    final n = _selected.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
-        title: const Text('删掉这一首？'),
-        content: Text('${r['title'] ?? id} 的所有音质文件都会删除。'),
+        title: Text('删掉选中的 $n 条？'),
+        content: const Text(
+            '只删这几条音质对应的文件；同歌其它音质、另一个页面都不动。'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(d, false),
@@ -334,7 +453,36 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
       ),
     );
     if (ok != true) return;
-    await OnlineDownloadService.instance.remove(id);
+    final removed =
+        await OnlineDownloadService.instance.removePaths(_selected);
+    _exitSelect();
+    await _refresh();
+    showToast('删掉 $removed 条');
+  }
+
+  Future<void> _deleteOne(BuildContext context, Map<String, dynamic> r) async {
+    final path = '${r['path'] ?? ''}';
+    if (path.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('删掉这一条？'),
+        content: Text(
+            '只删「${r['title'] ?? ''}」的 ${_q(r['requested']?.toString())} 这一档，其它音质保留。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await OnlineDownloadService.instance.removePaths(<String>{path});
     await _refresh();
   }
 
