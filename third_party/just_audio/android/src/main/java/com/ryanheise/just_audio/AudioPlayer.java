@@ -1515,6 +1515,57 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         sMediaSessionEnabled = enabled;
     }
 
+    /// MD3Music fork（开机冷唤醒·暂停态弹卡）：headless 引擎恢复走的是 pause 命令，
+    /// 从不经过 play() 的 syncSingleSessionToHost()，于是 sActivePlayer 一直为 null
+    /// ——会话虽由 ensurePlayerInitialized 建好（日志 MediaSessionImpl: Init），
+    /// 却从未 addSession 到 MD3MusicMediaSessionService，media3 的
+    /// MediaNotificationManager 不会为它建 controller，shouldShowNotification()
+    /// 恒 false，now-playing 通知不出现，封面/标题也全卡在 pending。
+    ///
+    /// 本方法只做「认领活跃实例 + 归入 host + 刷新一次通知」，绝不触碰
+    /// playWhenReady，因此保持暂停、不出声。返回是否成功，便于调用方失败重试。
+    /// 幂等：sActivePlayer 已存在时不会抢占交叉淡化的活跃位。
+    public static boolean claimActiveSessionForPausedBoot() {
+        AudioPlayer target = sActivePlayer;
+        if (target == null || target.mediaSession == null || target.player == null) {
+            synchronized (sPlayers) {
+                for (AudioPlayer candidate : sPlayers) {
+                    if (candidate == null || candidate.silentSession
+                            || candidate.mediaSession == null || candidate.player == null) {
+                        continue;
+                    }
+                    if (target == null
+                            || (target.mediaSession == null && candidate.everPlayed)) {
+                        target = candidate;
+                    }
+                }
+            }
+        }
+        if (target == null || target.mediaSession == null || target.player == null) {
+            return false;
+        }
+        if (sActivePlayer == null) {
+            sActivePlayer = target;
+        }
+        try {
+            MediaSessionService host = sSessionHost;
+            if (host == null) {
+                return false;
+            }
+            if (!host.isSessionAdded(target.mediaSession)) {
+                host.addSession(target.mediaSession);
+            }
+            host.refreshNotification(target.mediaSession);
+        } catch (Exception e) {
+            Log.w("AudioFocusFork", "claimActiveSessionForPausedBoot addSession failed: " + e);
+            return false;
+        }
+        try {
+            target.applyPendingSessionMetadataIfAny();
+        } catch (Exception ignore) {}
+        return true;
+    }
+
     // ==== MD3Music fork: 硬件解码播放（audio offload）总开关 ====
     //
     // 为什么是「进程级静态开关 + 广播」而不是 per-player 通道方法：
