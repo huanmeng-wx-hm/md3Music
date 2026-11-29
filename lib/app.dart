@@ -40,7 +40,6 @@ import 'core/services/music_haptics_service.dart';
 import 'core/services/vivo_mix_sync.dart';
 import 'core/services/voice_search_bridge.dart';
 import 'core/services/startup_auto_play.dart';
-import 'core/services/boot_startup_service.dart';
 import 'core/services/windows_fullscreen.dart';
 import 'core/services/windows_taskbar_sync.dart';
 import 'core/theme/app_theme.dart';
@@ -2102,11 +2101,6 @@ class _MainLayoutState extends State<_MainLayout>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(() async {
-        // 开机自启补签到：BootReceiver 在 filesDir 落标记，首帧用已挂载的
-        // 账号态跑一次（查/领当天会员），结果写 [BOOT] 进诊断日志。
-        // 放在一起听恢复之前：签到与会话恢复互不依赖，别让恢复失败吞掉签到。
-        await BootStartupService.maybeRun(context.read<KugouProvider>());
-        if (!mounted) return;
         await ltProvider.restoreCurrentSessionIfAny(
           player: playerProvider,
           account: context.read<KugouProvider>(),

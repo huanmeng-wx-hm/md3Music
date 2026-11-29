@@ -18,6 +18,7 @@ import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
 import 'core/services/desktop_lyric_service.dart';
 import 'core/services/diagnostic_logger.dart';
+import 'core/services/boot_startup_service.dart';
 import 'core/services/windows_default_font.dart';
 import 'core/services/windows_app_lifecycle.dart' as windows_lifecycle;
 import 'core/services/windows_window_controls.dart';
@@ -282,6 +283,11 @@ Future<(bool, bool, bool, ThemeMode?)> runBootstrap() async {
           }),
     );
   }
+
+  // 开机自启（无人值守签到）：BootReceiver 落标记 + FGS 冷唤醒，
+  // headless FlutterEngine 跑的也是这个入口，所以不打开 App 也会走到这里。
+  // 不 await：内部要等开机后 5 分钟，不能挡住 runApp / 首帧。
+  unawaited(BootStartupService.maybeRun());
 
   // 注册 Android 长按应用图标 Shortcut 回调。
   // initialize 必须在 runApp 之前调用，以便冷启动时能接收到 shortcut 触发。
@@ -666,18 +672,8 @@ class _FallbackErrorWidget extends StatelessWidget {
 ///
 /// 放在 main.dart 是因为两套全屏播放页都已经 import 本文件，
 /// 各自只需改一个 ListTile（见 补丁.txt），不必新增 import。
-///
-/// 打开前先只扫 md3_cache + md3_downloads 两个目录：
-/// 本地有多个不同音质时才加一行提示；一个或零个不显示任何提示。
 Future<void> showDownloadQualityDialog(BuildContext context, Song song) async {
   if (!song.isOnline) return;
-  Set<String> localQ = <String>{};
-  try {
-    localQ = await OnlineDownloadService.instance.localQualitiesFor(song);
-  } catch (_) {
-    // 扫不动也不挡着弹窗：按「没扫到」处理。
-  }
-  final many = localQ.length > 1;
   final picked = await showDialog<String>(
     context: context,
     builder: (d) => Dialog(
@@ -696,26 +692,13 @@ Future<void> showDownloadQualityDialog(BuildContext context, Song song) async {
                 '选一档，整首存进「已下载」文件夹',
                 style: Theme.of(d).textTheme.bodySmall,
               ),
-              if (many)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    '识别到多个不同音质，已扫描缓存与下载目录，请选择要用的档位',
-                    style: Theme.of(d).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(d).colorScheme.primary,
-                        ),
-                  ),
-                ),
               const SizedBox(height: 10),
               for (final q in kPlayerAudioQualities)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: TextButton(
                     onPressed: () => Navigator.pop(d, q.value),
-                    child: Text(
-                      audioQualityShortLabel(q) +
-                          (many && localQ.contains(q.value) ? ' · 本地已有' : ''),
-                    ),
+                    child: Text(audioQualityShortLabel(q)),
                   ),
                 ),
               const SizedBox(height: 4),
