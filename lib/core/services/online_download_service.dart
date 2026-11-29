@@ -11,6 +11,7 @@ import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../services/kugou_server.dart';
+import 'download_dir_service.dart';
 
 /// 一条下载/缓存任务的状态（「已下载」页顶部用）。
 enum DownloadStatus { downloading, done, failed }
@@ -157,11 +158,27 @@ class OnlineDownloadService {
     return base;
   }
 
-  /// pinned=true 进「已下载」夹子，false 进「播放缓存」夹子。
+  /// pinned=true 进「已下载」夹子（.../files/md3_downloads）；
+  /// pinned=false 进系统缓存区（.../cache/md3_cache），系统清缓存时会一并清掉，
+  /// 「已下载」留在 files/ 不受影响。目录名仍是 md3_cache，
+  /// 让 _isCachePath / _pruneIfNeeded / _relocateAll 按目录名判断的逻辑全保住。
+  /// 包名不写死：由 getExternalCacheDirectories() 按实际 applicationId 带出。
   Future<Directory> _ensureDir(bool pinned) async {
     final cached = _dirs[pinned];
     if (cached != null) return cached;
-    final base = await _ensureBase();
+    Directory base;
+    if (pinned) {
+      base = await _ensureBase();
+    } else {
+      try {
+        final dirs = await getExternalCacheDirectories();
+        base = (dirs != null && dirs.isNotEmpty)
+            ? dirs.first
+            : await getTemporaryDirectory();
+      } catch (_) {
+        base = await getTemporaryDirectory();
+      }
+    }
     final dir =
         Directory('${base.path}/${pinned ? downloadFolder : cacheFolder}');
     if (!dir.existsSync()) dir.createSync(recursive: true);
@@ -626,6 +643,13 @@ class OnlineDownloadService {
     await _save();
     if (!pinned) await _pruneIfNeeded();
     _bump();
+    // 手动下载额外导出一份到用户自选目录（首次会弹系统选择器）；
+    // 播放缓存不导出，免得把缓存灌进用户目录。
+    if (pinned) {
+      try {
+        await DownloadDirService.instance.exportFile(file.path);
+      } catch (_) {}
+    }
     return file.path;
   }
 
