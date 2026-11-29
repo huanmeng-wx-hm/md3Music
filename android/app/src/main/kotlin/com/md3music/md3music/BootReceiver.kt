@@ -1,0 +1,122 @@
+package com.md3music.md3music
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 开机自启：每轮开机只处理一次 → 落诊断痕迹 → 冷唤醒播放栈（不出声）。
+ *
+ * 复用 [MediaButtonReceiver] 已在真机验证过的 startForegroundService 链路：
+ * 发 ACTION_MEDIA_BUTTON + EXTRA_MEDIA_COMMAND="pause"，由 [AudioPlaybackService]
+ * 按需创建 headless FlutterEngine 恢复播放栈。命令是 pause 而非 play，
+ * 所以不会出声；BOOT_COMPLETED 是 Android 12+ 后台起前台服务的豁免场景之一。
+ *
+ * 「划掉通知卡片 / 划掉任务卡片后不再启动」由 [HANDLED] 去重保证：
+ * 标记落在 filesDir（跨进程持久），补发广播与杀进程都冲不掉。
+ *
+ * 诊断痕迹写三处，导出日志里都能查：
+ * - filesDir/diagnostic_logs/boot.log：DiagnosticExporter 遍历该目录全部文件，
+ *   会自动收进 zip（导出器一行都不用改）；
+ * - RingLog：进入 android.log 的「进程内环形日志」段（同进程打开 App 时可见）；
+ * - logcat tag MD3Boot：进入 android.log 的 logcat 补充段。
+ */
+class BootReceiver : BroadcastReceiver() {
+    companion object {
+        private const val TAG = "MD3Boot"
+        private const val HANDLED = "boot_handled.txt"
+        private const val SIGNIN_MARKER = "boot_pending_signin"
+        private val ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.LOCKED_BOOT_COMPLETED",
+            "android.intent.action.QUICKBOOT_POWERON",
+            "com.htc.intent.action.QUICKBOOT_POWERON",
+        )
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action !in ACTIONS) return
+        val ctx = context.applicationContext
+
+        // Settings.Global.BOOT_COUNT 的常量在 SDK 里是 @hide，但字符串键可读。
+        // 读不到时退化成 "0"：本轮只跑一次，之后补发一律吞掉（保守，绝不重复弹）。
+        val bootId = try {
+            Settings.Global.getString(ctx.contentResolver, "boot_count") ?: "0"
+        } catch (_: Throwable) {
+            "0"
+        }
+
+        val files = ctx.filesDir
+        val handled = File(files, HANDLED)
+        val last = try {
+            handled.readText().trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (last.isNotEmpty() && last == bootId) {
+            bootLog(ctx, "SKIP 重复开机广播 action=$action bootId=$bootId（划走后不再启动）")
+            return
+        }
+        try {
+            handled.writeText(bootId)
+        } catch (_: Throwable) {
+        }
+
+        bootLog(ctx, "HIT action=$action bootId=$bootId 首次处理")
+        if (bootId == "0") {
+            bootLog(ctx, "WARN boot_count 不可读，退化为「本轮一次性」，下次重启可能不重跑")
+        }
+
+        // 落「待签到」标记：首次打开 App 时由 Dart 侧 BootStartupService 读走并删除。
+        // 开机那一刻 token 还在 secure storage 异步读、网络未必就绪，不在这里硬签。
+        try {
+            File(files, SIGNIN_MARKER).writeText("1")
+            bootLog(ctx, "MARK 待签到标记已落")
+        } catch (e: Throwable) {
+            bootLog(ctx, "WARN 待签到标记写入失败: ${e.javaClass.simpleName}")
+        }
+
+        // 复用线控冷唤醒链路，命令 pause → 拉起播放栈但不出声。
+        try {
+            val service = Intent(ctx, AudioPlaybackService::class.java).apply {
+                this.action = AudioPlaybackService.ACTION_MEDIA_BUTTON
+                putExtra(AudioPlaybackService.EXTRA_MEDIA_COMMAND, "pause")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(service)
+            } else {
+                ctx.startService(service)
+            }
+            bootLog(ctx, "DISPATCH pause 冷唤醒已派发（前台服务豁免：BOOT_COMPLETED）")
+        } catch (e: Throwable) {
+            bootLog(ctx, "FAIL 冷唤醒派发失败: ${e.javaClass.simpleName}: ${e.message}")
+        }
+
+        bootLog(ctx, "DONE 开机流程结束；导出日志搜 [BOOT] / boot.log / MD3Boot 可验")
+    }
+
+    /** 三处同时留痕，任何一处失败都不影响开机主流程。 */
+    private fun bootLog(ctx: Context, msg: String) {
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val line = "$ts [BOOT] $msg\n"
+        try {
+            val dir = File(ctx.filesDir, "diagnostic_logs")
+            dir.mkdirs()
+            File(dir, "boot.log").appendText(line)
+        } catch (_: Throwable) {
+        }
+        try {
+            RingLog.i("Boot", msg)
+        } catch (_: Throwable) {
+        }
+        Log.i(TAG, msg)
+    }
+}
