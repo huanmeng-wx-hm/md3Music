@@ -314,6 +314,22 @@ class OnlineDownloadService {
     return second;
   }
 
+  /// 只看「播放缓存」里同 id + 同档的那一条（不认已下载夹子）。
+  /// 自选目录导出用：命中就复制，绝不搬走、绝不重下。
+  /// 请求档优先 → 实际档兜底，和 [_localFor] 口径一致。
+  Future<String?> _cacheFor(String id, String quality) async {
+    await _load();
+    for (final key in <String>['requested', 'quality']) {
+      for (final row in _index) {
+        if (row['id'] != id || row['pinned'] == true) continue;
+        if (row[key] != quality) continue;
+        final p = _pathOf(row);
+        if (p != null && _isCachePath(p)) return p;
+      }
+    }
+    return null;
+  }
+
   /// 播放钩子本体：先查纸条 → 再扫两个目录认领裸文件 → 都没有才自动缓存。
   Future<String?> ensureCached(String id, String quality) async {
     await _load();
@@ -440,11 +456,73 @@ class OnlineDownloadService {
     }
   }
 
-  /// 菜单「下载」用：该档已存在就复用（翻 pinned + 归到下载夹子），否则整首下。
+  /// 菜单「下载」用。两条路，按「有没有设自选目录」分开：
+  ///
+  /// ① 默认下载目录（没设自选）：完全照旧 —— 命中同档就翻 pinned 归到
+  ///    md3_downloads，没命中就整首下到 md3_downloads，「已下载」页照常显示。
+  /// ② 设了自选目录：不再碰 md3_downloads / 已下载页。
+  ///    缓存已有同档 → 只把缓存那份复制一份到自选目录，不搬、不重下；
+  ///    缓存没有     → 只下一次到播放缓存，再复制一份到自选目录。
+  ///    （「两份」是效果：真下载只发一次，复制由 SAF 完成，不吃双份流量。）
   Future<String?> downloadSong(Song song, String quality) async {
     install();
     if (!song.isOnline) return null;
     await _load();
+
+    String? tree;
+    try {
+      tree = await DownloadDirService.instance.treeUri;
+    } catch (_) {
+      tree = null;
+    }
+    if (tree == null || tree.isEmpty) {
+      return _downloadSongDefault(song, quality);
+    }
+
+    // ---- ② 自选目录模式 ----
+    _meta[song.id] = <String, String>{
+      't': song.title.trim().isEmpty ? song.id : song.title.trim(),
+      'a': song.artist.trim(),
+    };
+
+    final cached = await _cacheFor(song.id, quality);
+    if (cached != null) {
+      // 缓存那份原地不动：不翻 pinned、不 relocate、不重下、不写「已下载」。
+      try {
+        await DownloadDirService.instance.exportFile(cached);
+      } catch (_) {}
+      _putTask(DownloadTask(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        quality: quality,
+        pinned: true,
+      )
+        ..status = DownloadStatus.done
+        ..progress = 1
+        ..message = '缓存已有这一档，已复制到自选目录');
+      _bump();
+      return cached;
+    }
+
+    // pinned=false：进播放缓存（.../cache/md3_cache），不进 md3_downloads。
+    final path = await _downloadAndStore(
+      id: song.id,
+      quality: quality,
+      pinned: false,
+      title: song.title,
+      artist: song.artist,
+    );
+    if (path != null) {
+      try {
+        await DownloadDirService.instance.exportFile(path);
+      } catch (_) {}
+    }
+    return path;
+  }
+
+  /// 默认下载目录时的原逻辑，一行没动（从旧 downloadSong 整段搬过来）。
+  Future<String?> _downloadSongDefault(Song song, String quality) async {
     final hit = await _localFor(song.id, quality);
     if (hit != null) {
       for (final row in _index) {
@@ -452,15 +530,12 @@ class OnlineDownloadService {
           row['pinned'] = true;
           row['title'] = song.title.trim().isEmpty ? song.id : song.title.trim();
           row['artist'] = song.artist.trim();
-          // 老纸条可能没记档位，补上，搬完重新查路径时才不会扑空。
           row['requested'] = quality;
           row['quality'] = (row['quality'] as String?) ?? quality;
         }
       }
       await _relocateAll();
       await _save();
-      // _relocateAll 可能把文件从播放缓存搬进「已下载」夹子并改写 path，
-      // 所以复用路径要重新查一次，别把搬走前的旧地址递回给调用方。
       final pinnedPath = await _localFor(song.id, quality) ?? hit;
       _putTask(DownloadTask(
         id: song.id,
@@ -709,6 +784,27 @@ class OnlineDownloadService {
     }
     await _save();
     _bump();
+  }
+
+  /// 批量按「具体那一行」删：只删这些 path 对应的文件与纸条记录。
+  /// 同 id 的其它音质、另一个 tab 一律不碰（多选删除用）。
+  Future<int> removePaths(Iterable<String> paths) async {
+    await _load();
+    final want = paths.where((p) => p.isNotEmpty).toSet();
+    if (want.isEmpty) return 0;
+    var n = 0;
+    for (final row in List<Map<String, dynamic>>.from(_index)) {
+      final p = row['path'] as String?;
+      if (p == null || !want.contains(p)) continue;
+      try {
+        File(p).deleteSync();
+      } catch (_) {}
+      _index.remove(row);
+      n++;
+    }
+    await _save();
+    _bump();
+    return n;
   }
 
   /// 清「播放缓存」（自动存的），保留「已下载」。
