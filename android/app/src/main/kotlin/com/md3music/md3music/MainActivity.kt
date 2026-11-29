@@ -7,6 +7,7 @@ import android.app.UiModeManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.Context
+import android.content.ContentValues
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.annotation.TargetApi
@@ -25,6 +26,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.os.VibratorManager
 import android.provider.Settings
+import android.provider.DocumentsContract
 import android.util.Log
 import android.util.Rational
 import android.view.WindowManager
@@ -1245,6 +1247,7 @@ class MainActivity : FlutterActivity() {
                     folderPickerResult = safe
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                         addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
                     try {
@@ -1267,7 +1270,8 @@ class MainActivity : FlutterActivity() {
                             val uri = Uri.parse(treeUri)
                             contentResolver.takePersistableUriPermission(
                                 uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                             )
                             result.success(true)
                         } catch (e: Exception) {
@@ -1275,6 +1279,37 @@ class MainActivity : FlutterActivity() {
                         }
                     } else {
                         result.error("INVALID_URI", "URI is null", null)
+                    }
+                }
+                "copyToTree" -> {
+                    val tree = call.argument<String>("treeUri")
+                    val src = call.argument<String>("srcPath")
+                    val name = call.argument<String>("fileName") ?: "audio"
+                    if (tree == null || src == null) {
+                        result.error("BAD_ARGS", "treeUri / srcPath required", null)
+                    } else {
+                        Thread {
+                            try {
+                                val treeUri = Uri.parse(tree)
+                                val parent = DocumentsContract.buildChildDocumentsUriUsingTree(
+                                    treeUri,
+                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                )
+                                val created = contentResolver.insert(
+                                    parent,
+                                    ContentValues().apply {
+                                        put(DocumentsContract.Document.COLUMN_DISPLAY_NAME, name)
+                                        put(DocumentsContract.Document.COLUMN_MIME_TYPE, "audio/*")
+                                    }
+                                ) ?: throw IllegalStateException("createDocument returned null")
+                                contentResolver.openOutputStream(created)?.use { os ->
+                                    java.io.File(src).inputStream().use { it.copyTo(os) }
+                                } ?: throw IllegalStateException("openOutputStream returned null")
+                                runOnUiThread { result.success(created.toString()) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("COPY_FAILED", e.message, null) }
+                            }
+                        }.start()
                     }
                 }
                 "queryTreeAudioFiles" -> {
@@ -1667,7 +1702,8 @@ class MainActivity : FlutterActivity() {
                 try {
                     contentResolver.takePersistableUriPermission(
                         treeUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
                 } catch (_: Exception) {}
                 folderPickerResult?.success(treeUri.toString())

@@ -686,16 +686,22 @@ class FloatingLyricService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             // Centered horizontally, vertical position adjustable
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            // 允许窗口进入状态栏 / 刘海区域（API 28+）；不加这行部分 ROM 会把负 Y 压回 0。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             x = 0  // Always centered: X locked to 0
             // 恢复上次拖动位置；clamp 防止换机/旋转后屏幕变矮导致位置落在屏幕外
             y = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getInt(KEY_Y_PX, dp(80))
-                .coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
+                .coerceIn(-dp(120), resources.displayMetrics.heightPixels - dp(120))
         }
 
         return try {
@@ -728,7 +734,7 @@ class FloatingLyricService : Service() {
 
         p.width = newWidth
         // 旋转后屏幕高度变化，重新 clamp 纵向位置，防止落在屏幕外
-        p.y = p.y.coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
+        p.y = p.y.coerceIn(-dp(120), resources.displayMetrics.heightPixels - dp(120))
 
         // 换行宽度跟随新窗口宽：更新 maxWidth 后 requestLayout 触发重测量，
         // 渐变 shader 会在下次 onDraw 按新 width 自动重建（见 ensureGradientShader）
