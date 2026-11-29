@@ -49,6 +49,7 @@ import '../../core/services/music_haptics_service.dart';
 import '../../core/services/startup_auto_play.dart';
 import '../../core/services/wakelock_service.dart';
 import '../../core/services/diagnostic_exporter.dart';
+import '../../core/services/download_dir_service.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../widgets/player_seek_bar.dart';
 import '../../widgets/tv_dropdown_menu.dart';
@@ -1810,6 +1811,9 @@ class _SettingsPageState extends State<SettingsPage>
       _buildGroupLabel('播放与音频', colorScheme),
       for (final c in categories.skip(3).take(2))
         _buildCategoryEntry(c, colorScheme),
+      // 自选下载目录：Android 专属，排在「震动反馈」下面。
+      if (!Platform.isWindows && !kTvBuild)
+        _buildDownloadDirEntry(colorScheme),
       _buildGroupLabel('应用与管理', colorScheme),
       for (final c in categories.skip(5).take(5))
         _buildCategoryEntry(c, colorScheme),
@@ -1861,6 +1865,7 @@ class _SettingsPageState extends State<SettingsPage>
     required String? subtitle,
     required ColorScheme colorScheme,
     required VoidCallback onTap,
+    VoidCallback? onLongPress,
   }) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
@@ -1885,7 +1890,43 @@ class _SettingsPageState extends State<SettingsPage>
         size: 20,
         color: colorScheme.onSurfaceVariant,
       ),
+      onLongPress: onLongPress,
       onTap: onTap,
+    );
+  }
+
+  /// 自选下载目录（Android 专属）。放在「播放与音频」分组末尾，
+  /// 不塞进 _categories —— 那套 take/skip 是硬编码分组位置，
+  /// 加一项会把「应用与管理」整组挤到「更多设置」去。
+  /// 点一下调系统目录选择器；长按恢复默认（清掉已选）。
+  Widget _buildDownloadDirEntry(ColorScheme colorScheme) {
+    return FutureBuilder<String?>(
+      future: DownloadDirService.instance.treeUri,
+      builder: (context, snapshot) {
+        final uri = snapshot.data;
+        final picked = uri != null && uri.isNotEmpty;
+        return _buildNavEntryTile(
+          icon: Icons.folder_open_outlined,
+          title: '下载目录',
+          subtitle: picked
+              ? '已选系统目录，点此可更换；长按恢复默认'
+              : '默认下载到应用私有目录，点此选择其它目录',
+          colorScheme: colorScheme,
+          onTap: () async {
+            final pickedUri = await DownloadDirService.instance.pickFolder();
+            if (!mounted) return;
+            setState(() {});
+            showToast(
+                pickedUri == null ? '未选择目录，保持默认' : '下载目录已设置');
+          },
+          onLongPress: () async {
+            await DownloadDirService.instance.clear();
+            if (!mounted) return;
+            setState(() {});
+            showToast('已恢复默认：下载到应用私有目录');
+          },
+        );
+      },
     );
   }
 
