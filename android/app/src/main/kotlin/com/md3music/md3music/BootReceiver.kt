@@ -75,11 +75,14 @@ class BootReceiver : BroadcastReceiver() {
             bootLog(ctx, "WARN boot_count 不可读，退化为「本轮一次性」，下次重启可能不重跑")
         }
 
-        // 落「待签到」标记：首次打开 App 时由 Dart 侧 BootStartupService 读走并删除。
-        // 开机那一刻 token 还在 secure storage 异步读、网络未必就绪，不在这里硬签。
+        // 落「待签到」标记，内容写开机时间戳(ms)：冷唤醒拉起的 headless
+        // FlutterEngine 会跑完整 main()，由 Dart 侧 BootStartupService 读走，
+        // 据此等到「开机后 5 分钟」再验登录态 / 签到。前台服务保活撑得住等待。
+        // 不在本广播里直接签到：token 还在 Keystore 异步读、网络未必就绪。
         try {
-            File(files, SIGNIN_MARKER).writeText("1")
-            bootLog(ctx, "MARK 待签到标记已落")
+            File(files, SIGNIN_MARKER)
+                .writeText(System.currentTimeMillis().toString())
+            bootLog(ctx, "MARK 待签到标记已落（含开机时间戳）")
         } catch (e: Throwable) {
             bootLog(ctx, "WARN 待签到标记写入失败: ${e.javaClass.simpleName}")
         }
@@ -89,6 +92,13 @@ class BootReceiver : BroadcastReceiver() {
             val service = Intent(ctx, AudioPlaybackService::class.java).apply {
                 this.action = AudioPlaybackService.ACTION_MEDIA_BUTTON
                 putExtra(AudioPlaybackService.EXTRA_MEDIA_COMMAND, "pause")
+                // 关键：借 repo 现成的「车机唤醒」口径放开 media3 会话创建。
+                // AudioPlaybackService.kt:2037 在 createHeadlessEngineAndDispatch()
+                // 里只按 wakeFromCarBind 调 setMediaSessionEnabled(true)；不传这个
+                // extra 就是 false → headless 引擎不建会话 → now-playing 卡片不渲染
+                // （2026-11-29 真机日志实锤：引擎/暂停都成了，唯独没卡片）。
+                // 该车机标记全仓仅 3 处，全是「放开会话」，无车机专属副作用。
+                putExtra(AudioPlaybackService.EXTRA_WAKE_ORIGIN, "car")
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(service)
