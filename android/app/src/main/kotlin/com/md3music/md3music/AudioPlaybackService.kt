@@ -1140,6 +1140,8 @@ class AudioPlaybackService : Service() {
 
     /** MD3Music fork v21：本次派发是否来自车机绑定唤醒（唤醒时放开媒体会话创建） */
     private var wakeFromCarBind = false
+    // 开机冷唤醒：暂停态会话只需认领一次，避免每次通知刷新都去抢活跃位
+    private var bootSessionClaimed = false
     private var currentBtLyricText = ""
     @Volatile
     private var originalMediaId = ""
@@ -2916,6 +2918,18 @@ class AudioPlaybackService : Service() {
         lastDuration = duration
         // startForeground 的登记在下方 startForegroundDetached 里完成（成功才置
         // foregroundStarted），被系统拒绝时 catch 的自停防护保持可达（v32）。
+        // MD3Music fork（开机冷唤醒·暂停态弹卡）：headless 引擎恢复走 pause 命令，
+        // 从不经过 play() 的 syncSingleSessionToHost()，会话虽已 build 却没归入
+        // media3 host，MediaNotificationManager 不会为它建 controller，
+        // shouldShowNotification() 恒 false → now-playing 通知不出现
+        // （日志实锤：MediaSessionImpl Init + 封面连推 + "no active AudioPlayer, pending"）。
+        // 这里只认领 + addSession + 刷新一次，绝不改 playWhenReady，保持暂停不出声。
+        // 返回值驱动失败重试；成功后幂等，不影响交叉淡化的活跃位收敛。
+        if (wakeFromCarBind && !bootSessionClaimed) {
+            try {
+                bootSessionClaimed = AudioPlayer.claimActiveSessionForPausedBoot()
+            } catch (_: Throwable) {}
+        }
         // 方案B阶段4：随通知更新把桌面歌词/收藏状态推到媒体3会话（渲染成通知栏按钮）。
         pushMedia3CustomActions(
             desktopLyricEnabled,
