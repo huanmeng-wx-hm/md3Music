@@ -643,8 +643,8 @@ class OnlineDownloadService {
     await _save();
     if (!pinned) await _pruneIfNeeded();
     _bump();
-    // 手动下载额外导出一份到用户自选目录（首次会弹系统选择器）；
-    // 播放缓存不导出，免得把缓存灌进用户目录。
+    // 手动下载额外导出一份到「设置 → 下载目录」选的系统目录；
+    // 没选过就只落私有目录，绝不自动弹窗。播放缓存不导出。
     if (pinned) {
       try {
         await DownloadDirService.instance.exportFile(file.path);
