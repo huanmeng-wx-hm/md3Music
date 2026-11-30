@@ -99,6 +99,8 @@ class BootReceiver : BroadcastReceiver() {
                 // （2026-11-29 真机日志实锤：引擎/暂停都成了，唯独没卡片）。
                 // 该车机标记全仓仅 3 处，全是「放开会话」，无车机专属副作用。
                 putExtra(AudioPlaybackService.EXTRA_WAKE_ORIGIN, "car")
+                // 开机先发「正在播放」空面板：SD 未挂载时不硬拉歌曲，点 ▷ 再重拉。
+                putExtra(AudioPlaybackService.EXTRA_BOOT_PLACEHOLDER, true)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(service)

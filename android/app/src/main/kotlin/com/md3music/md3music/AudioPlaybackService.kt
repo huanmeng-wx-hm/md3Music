@@ -119,6 +119,8 @@ class AudioPlaybackService : Service() {
         const val EXTRA_MEDIA_COMMAND = "mediaCommand"
         /** MD3Music fork v21：唤醒来源标记——"car"=车机绑定触发（放开媒体会话创建） */
         const val EXTRA_WAKE_ORIGIN = "wakeOrigin"
+        /** 开机冷唤醒：先发「正在播放」空面板，点 ▷ 再重拉歌曲（酷狗概念版形态）。 */
+        const val EXTRA_BOOT_PLACEHOLDER = "bootPlaceholder"
         // MD3Music fork v40：原子随身听列表项点播（MSS 的 playFromMediaId 钩子转发进来）
         const val ACTION_VIVO_MIX_PLAY = "com.md3music.md3music.ACTION_VIVO_MIX_PLAY"
         const val EXTRA_VIVO_MIX_MEDIA_ID = "vivoMixMediaId"
@@ -1140,6 +1142,9 @@ class AudioPlaybackService : Service() {
 
     /** MD3Music fork v21：本次派发是否来自车机绑定唤醒（唤醒时放开媒体会话创建） */
     private var wakeFromCarBind = false
+    /// 开机冷唤醒空面板模式：先在「正在播放」渠道发一张无封面/无歌名的暂停卡，
+    /// 用户点 ▷ 后在**同一通知 id** 上原地换成带封面歌名的完整卡；全程不 play()。
+    private var bootPlaceholderMode = false
     // 开机冷唤醒：暂停态会话只需认领一次，避免每次通知刷新都去抢活跃位
     private var bootSessionClaimed = false
     private var currentBtLyricText = ""
@@ -1412,6 +1417,20 @@ class AudioPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            // 打开 App（MainActivity.onResume）：没有「正在播放」卡就补一张空面板，
+            // 只补卡、不派发 play，保持暂停不出声。
+            PlayingCard.ACTION_ENSURE -> {
+                ensureForeground()
+                if (PlayingCard.needsPlaceholder(this)) {
+                    PlayingCard.showPlaceholder(this)
+                }
+                return START_STICKY
+            }
+            // 空面板上的 ▷：同一 id 换成完整卡 + 重新拉一次歌曲（仍暂停）。
+            PlayingCard.ACTION_LAZY_PLAY -> {
+                onLazyPlay()
+                return START_STICKY
+            }
             ACTION_STOP -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 // MD3Music fork v34：前台登记已撤销，必须复位标志——同实例后续
@@ -1482,6 +1501,16 @@ class AudioPlaybackService : Service() {
                 // MD3Music fork v21：记录唤醒来源——"car"=车机绑定触发，headless 引擎
                 // 里要放开媒体会话创建（否则恢复了播放车机卡片也是空的）。
                 wakeFromCarBind = intent?.getStringExtra(EXTRA_WAKE_ORIGIN) == "car"
+                // 开机时外置 SD 尚未挂载（日志实锤 ENOENT → Source error → request.canceled），
+                // media3 拿不到有效媒体项、不会生成 now-playing 卡。这里先发一张空面板，
+                // 归到系统里那个叫「正在播放」的渠道；点 ▷ 才重拉，避免开机白等。
+                if (intent?.getBooleanExtra(EXTRA_BOOT_PLACEHOLDER, false) == true) {
+                    bootPlaceholderMode = true
+                    if (PlayingCard.needsPlaceholder(this)) {
+                        PlayingCard.showPlaceholder(this)
+                    }
+                    RingLog.i("PlayingCard", "BOOT_PLACEHOLDER 已发空面板（等待点 ▷ 重拉歌曲）")
+                }
                 handleMediaButtonCommand(command)
                 return START_STICKY
             }
@@ -1883,6 +1912,26 @@ class AudioPlaybackService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
             startForegroundDetached(builder)
         } catch (_: Exception) {}
+    }
+
+    /// 空面板上的 ▷：同一通知 id 原地换成带封面/歌名的完整卡（酷狗图二形态），
+    /// 并复用冷唤醒 pause 链路让 Dart 重新 prepare 当前曲目（解锁后 SD 已挂载）。
+    /// 全程不调用 play()，保持暂停不出声；卡是否变形不依赖 media3 是否给卡。
+    private fun onLazyPlay() {
+        bootPlaceholderMode = false
+        try {
+            PlayingCard.showFullCard(this, originalTitle, originalArtist, lastArtBitmap)
+            RingLog.i("PlayingCard", "LAZY_PLAY 空面板→完整卡 title=$originalTitle")
+        } catch (t: Throwable) {
+            Log.w(TAG, "LAZY_PLAY card failed: ${t.message}")
+        }
+        try {
+            wakeFromCarBind = true
+            handleMediaButtonCommand("pause")
+            RingLog.i("PlayingCard", "LAZY_PLAY 已重发 pause 让 Dart 重拉歌曲（不出声）")
+        } catch (t: Throwable) {
+            Log.w(TAG, "LAZY_PLAY replay failed: ${t.message}")
+        }
     }
 
     /// 桌面歌词关闭后立即确认播放服务仍处于保活前台。

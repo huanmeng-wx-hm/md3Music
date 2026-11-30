@@ -445,6 +445,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 打开应用也补「正在播放」面板（如果没有）：只发卡，不派发 play，保持暂停。
+        // service 侧按通知 id 判重，已有 media3 完整卡或已补过空面板时直接跳过。
+        try {
+            PlayingCard.requestEnsure(this)
+        } catch (_: Throwable) {
+        }
         // 回到前台（如从画中画/锁屏/切后台返回）时重新应用，
         // 防止被系统降频后未恢复（偶现锁 60Hz 的场景之一）。
         applyOptimalRefreshRate()
