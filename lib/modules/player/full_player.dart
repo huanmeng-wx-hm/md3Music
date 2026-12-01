@@ -43,6 +43,7 @@ import '../../widgets/player_top_bar_tab_dots.dart';
 import '../../core/utils/local_lyric_loader.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/utils/app_toast.dart';
+import '../../core/services/lyric_download_service.dart';
 import '../../widgets/add_to_playlist_dialog.dart';
 import '../../main.dart';
 import '../../data/models/album.dart';
@@ -5075,10 +5076,24 @@ class _FullPlayerState extends State<FullPlayer>
                   ListTile(
                     leading: const Icon(Icons.playlist_add),
                     title: const Text('添加到歌单'),
-                    trailing: TextButton.icon(
-                      onPressed: () => showDownloadQualityDialog(rootContext, song),
-                      icon: const Icon(Icons.download, size: 18),
-                      label: const Text('下载'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        TextButton.icon(
+                          onPressed: () async {
+                            final r = await LyricDownloadService.instance
+                                .downloadAndSave(song);
+                            showToast(r.message, long: !r.ok);
+                          },
+                          icon: const Icon(Icons.subtitles_outlined, size: 18),
+                          label: const Text('歌词'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => showDownloadQualityDialog(rootContext, song),
+                          icon: const Icon(Icons.download, size: 18),
+                          label: const Text('下载'),
+                        ),
+                      ],
                     ),
                     onTap: () {
                       Navigator.pop(sheetContext);
