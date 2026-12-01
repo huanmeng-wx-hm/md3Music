@@ -2,15 +2,18 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/services/lyric_download_service.dart';
 import '../../core/services/online_download_service.dart';
 import '../../core/utils/app_toast.dart';
 
-/// 「我的 → 已下载」：左右划两页 —— 已下载 / 播放缓存。
+/// 「我的 → 已下载」：左右划三页 —— 已下载 / 播放缓存 / 已下载歌词。
 ///
-/// 两页物理上对应两个文件夹，都在 Android/data/<包名>/files/ 下：
-///   已下载   → md3_downloads
-///   播放缓存 → md3_cache
-/// 纸条按 pinned 分组显示，不轮询，只监听服务的两个 ValueNotifier。
+/// 三个文件夹都在 Android/data/<包名>/files/ 下：
+///   已下载     → md3_downloads
+///   播放缓存   → md3_cache
+///   已下载歌词 → md3_lyrics
+/// 纸条按 pinned 分组显示，不轮询，只监听服务的 ValueNotifier。
+/// 多选逻辑三页共用：长按定起点 → 点一下定终点 → 「选到这儿」框住整段。
 class DownloadLibraryPage extends StatefulWidget {
   const DownloadLibraryPage({super.key});
 
@@ -22,6 +25,7 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
   final PageController _page = PageController();
   int _tab = 0;
   List<Map<String, dynamic>> _rows = <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _lyricRows = <Map<String, dynamic>>[];
 
   // 多选：按「具体那一行的 path」记，不按 id —— 同歌不同档能只删一条。
   bool _selecting = false;
@@ -42,6 +46,7 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     super.initState();
     OnlineDownloadService.revision.addListener(_onRevision);
     OnlineDownloadService.tasks.addListener(_onTasks);
+    LyricDownloadService.instance.revision.addListener(_onRevision);
     _onRevision();
   }
 
@@ -49,6 +54,7 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
   void dispose() {
     OnlineDownloadService.revision.removeListener(_onRevision);
     OnlineDownloadService.tasks.removeListener(_onTasks);
+    LyricDownloadService.instance.revision.removeListener(_onRevision);
     _page.dispose();
     super.dispose();
   }
@@ -62,8 +68,12 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
 
   Future<void> _refresh() async {
     final rows = await OnlineDownloadService.instance.rows();
+    final lyrics = await LyricDownloadService.instance.rows();
     if (!mounted) return;
-    setState(() => _rows = rows);
+    setState(() {
+      _rows = rows;
+      _lyricRows = lyrics;
+    });
   }
 
   String _q(String? v) =>
@@ -104,11 +114,12 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
       ),
       body: Column(
         children: <Widget>[
-          // 两条下划线 tab：像 Material TabBar，但不依赖 TabController。
+          // 三条下划线 tab：像 Material TabBar，但不依赖 TabController。
           Row(
             children: <Widget>[
               Expanded(child: _tabCell(0, '已下载', cs)),
               Expanded(child: _tabCell(1, '播放缓存', cs)),
+              Expanded(child: _tabCell(2, '已下载歌词', cs)),
             ],
           ),
           const Divider(height: 1),
@@ -122,6 +133,7 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
               children: <Widget>[
                 _pinnedPage(cs),
                 _cachePage(cs),
+                _lyricPage(cs),
               ],
             ),
           ),
@@ -147,7 +159,7 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
               child: Text(
                 label,
                 style: TextStyle(
-                  fontSize: 15,
+                  fontSize: 14,
                   fontWeight: on ? FontWeight.w600 : FontWeight.w400,
                   color: on ? cs.primary : cs.onSurfaceVariant,
                 ),
@@ -252,6 +264,38 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     );
   }
 
+  /// 第三页：已下载歌词。多选 / 全选 / 区间选择与前两页完全共用。
+  Widget _lyricPage(ColorScheme cs) {
+    final list = _lyricRows;
+    if (list.isEmpty) {
+      return _empty(
+        cs,
+        Icons.description_outlined,
+        '还没有已下载歌词',
+        '播放页「添加到歌单」右侧点「歌词」即可保存',
+      );
+    }
+    return Column(
+      children: <Widget>[
+        _selecting
+            ? _selectBar(context, cs, list)
+            : _summary(cs, list, '清空歌词', () => _confirmClearLyric(context)),
+        const Divider(height: 1),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView.builder(
+              padding: const EdgeInsets.only(bottom: 24),
+              itemCount: list.length,
+              itemBuilder: (context, i) =>
+                  _lyricRowTile(cs, list[i]),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _empty(ColorScheme cs, IconData icon, String title, String sub) {
     return Center(
       child: Padding(
@@ -334,6 +378,36 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
               tooltip: '删除这一档',
               icon: const Icon(Icons.delete_outline),
               onPressed: () => _deleteOne(context, r),
+            ),
+    );
+  }
+
+  Widget _lyricRowTile(ColorScheme cs, Map<String, dynamic> r) {
+    final path = '${r['path'] ?? ''}';
+    final on = _selected.contains(path);
+    return ListTile(
+      leading: _selecting
+          ? Icon(
+              on ? Icons.check_box : Icons.check_box_outline_blank,
+              color: on ? cs.primary : cs.onSurfaceVariant,
+            )
+          : Icon(Icons.description_outlined, color: cs.onSurfaceVariant),
+      title: Text('${r['title'] ?? ''}',
+          maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        '${r['artist'] ?? ''} · 增强 LRC · ${_size(r['size'])}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+      ),
+      onTap: _selecting ? () => _toggle(path) : () => _showLyricActions(context, r),
+      onLongPress: () => _enterSelect(path),
+      trailing: _selecting
+          ? null
+          : IconButton(
+              tooltip: '删除这份歌词',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _deleteLyricOne(context, r),
             ),
     );
   }
@@ -434,12 +508,14 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
 
   Future<void> _confirmDeleteSelected(BuildContext context) async {
     final n = _selected.length;
+    final isLyric = _tab == 2;
     final ok = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
         title: Text('删掉选中的 $n 条？'),
-        content: const Text(
-            '只删这几条音质对应的文件；同歌其它音质、另一个页面都不动。'),
+        content: Text(isLyric
+            ? '只删这几份歌词文件；歌曲和音频文件都不动。'
+            : '只删这几条音质对应的文件；同歌其它音质、另一个页面都不动。'),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.pop(d, false),
@@ -453,8 +529,9 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
       ),
     );
     if (ok != true) return;
-    final removed =
-        await OnlineDownloadService.instance.removePaths(_selected);
+    final removed = isLyric
+        ? await LyricDownloadService.instance.deletePaths(_selected)
+        : await OnlineDownloadService.instance.removePaths(_selected);
     _exitSelect();
     await _refresh();
     showToast('删掉 $removed 条');
@@ -483,6 +560,32 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     );
     if (ok != true) return;
     await OnlineDownloadService.instance.removePaths(<String>{path});
+    await _refresh();
+  }
+
+  Future<void> _deleteLyricOne(
+      BuildContext context, Map<String, dynamic> r) async {
+    final path = '${r['path'] ?? ''}';
+    if (path.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('删掉这份歌词？'),
+        content: Text('只删「${r['title'] ?? ''}」的歌词文件，歌曲不受影响。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await LyricDownloadService.instance.deletePaths(<String>{path});
     await _refresh();
   }
 
@@ -516,37 +619,134 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
     showToast('清掉 $n 首');
   }
 
+  Future<void> _confirmClearLyric(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('清空已下载歌词？'),
+        content: const Text('只删 md3_lyrics 里的歌词文件，歌曲与缓存都不动。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final n = await LyricDownloadService.instance.clearAll();
+    await _refresh();
+    showToast('清掉 $n 份歌词');
+  }
+
+  // ---------------------------------------------------------------- 歌词操作
+
+  /// 点一份已下载歌词：竖排三选项（图3 那种），取消 / 分享 / 嵌入。
+  Future<void> _showLyricActions(
+      BuildContext context, Map<String, dynamic> r) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            ListTile(
+              leading: const Icon(Icons.share_outlined),
+              title: const Text('分享'),
+              onTap: () => Navigator.pop(d, 'share'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.input_outlined),
+              title: const Text('嵌入到歌曲'),
+              onTap: () => Navigator.pop(d, 'embed'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: const Text('取消'),
+              onTap: () => Navigator.pop(d, 'cancel'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == 'share') {
+      await LyricDownloadService.instance.share('${r['path']}');
+    } else if (choice == 'embed') {
+      await _showEmbedDialog(context, r);
+    }
+  }
+
+  /// 自动在下载目录里搜同名歌曲（忽略音质标记）→ 勾选 → 取消/确定 → 嵌入。
+  Future<void> _showEmbedDialog(
+      BuildContext context, Map<String, dynamic> r) async {
+    final stem = '${r['stem'] ?? ''}';
+    if (stem.isEmpty) return;
+    final candidates =
+        await LyricDownloadService.instance.findMatchingSongs(stem);
+    if (!mounted) return;
+    if (candidates.isEmpty) {
+      showToast('下载目录里没找到同名歌曲（已下载 / 播放缓存）', long: true);
+      return;
+    }
+    final chosen = await showDialog<List<String>>(
+      context: context,
+      builder: (d) => _EmbedPickerDialog(candidates: candidates),
+    );
+    if (chosen == null || chosen.isEmpty) return;
+    showToast('正在把歌词嵌入 ${chosen.length} 个文件…');
+    final out = await LyricDownloadService.instance
+        .embedInto('${r['path']}', chosen);
+    if (!mounted) return;
+    showToast(out.message, long: true);
+  }
+
   Future<void> _showDirs(BuildContext context) async {
     String cache;
     String dl;
+    String lyrics;
     try {
       cache = await OnlineDownloadService.cacheDirPath();
       dl = await OnlineDownloadService.downloadDirPath();
+      lyrics = await LyricDownloadService.lyricDirPath();
     } catch (_) {
       cache = '读取失败';
       dl = '读取失败';
+      lyrics = '读取失败';
     }
     if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (d) => AlertDialog(
-        title: const Text('两个文件夹'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Text('已下载', style: TextStyle(fontWeight: FontWeight.w600)),
-            Text(dl, style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 12),
-            const Text('播放缓存', style: TextStyle(fontWeight: FontWeight.w600)),
-            Text(cache, style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 12),
-            const Text(
-              '都在 App 私有外部目录里，卸载会一起清掉；'
-              '两个包名（精简版 / 兼容版）各有一套，互不共享。',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
+        title: const Text('三个文件夹'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text('已下载', style: TextStyle(fontWeight: FontWeight.w600)),
+              Text(dl, style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 12),
+              const Text('播放缓存',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              Text(cache, style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 12),
+              const Text('已下载歌词',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              Text(lyrics, style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 12),
+              const Text(
+                '都在 App 私有外部目录里，卸载会一起清掉；'
+                '两个包名（精简版 / 兼容版）各有一套，互不共享。',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
         ),
         actions: <Widget>[
           TextButton(
@@ -555,6 +755,83 @@ class _DownloadLibraryPageState extends State<DownloadLibraryPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 同名歌曲勾选框：点行只是切换选中，最后必须点「取消 / 确定」。
+class _EmbedPickerDialog extends StatefulWidget {
+  final List<Map<String, dynamic>> candidates;
+  const _EmbedPickerDialog({required this.candidates});
+
+  @override
+  State<_EmbedPickerDialog> createState() => _EmbedPickerDialogState();
+}
+
+class _EmbedPickerDialogState extends State<_EmbedPickerDialog> {
+  late Set<String> _sel;
+
+  @override
+  void initState() {
+    super.initState();
+    // 默认全选：不同音质一般都要嵌同一份歌词，省一次逐个点。
+    _sel = widget.candidates.map((e) => '${e['path']}').toSet();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('选要嵌入的歌曲'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const Text(
+            '只写歌词标签，音频数据不动；写不进去会自动改成同名 .lrc。'
+            '原歌词文件与歌曲都会保留。',
+            style: TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: SizedBox(
+              width: double.maxFinite,
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: widget.candidates.length,
+                itemBuilder: (c, i) {
+                  final r = widget.candidates[i];
+                  final p = '${r['path']}';
+                  return CheckboxListTile(
+                    value: _sel.contains(p),
+                    title: Text('${r['name']}',
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('${r['dir']} · ${r['quality']}',
+                        style: const TextStyle(fontSize: 12)),
+                    onChanged: (v) => setState(() {
+                      if (v == true) {
+                        _sel.add(p);
+                      } else {
+                        _sel.remove(p);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _sel.toList()),
+          child: const Text('确定'),
+        ),
+      ],
     );
   }
 }
