@@ -49,9 +49,13 @@ class LyricEmbedOutcome {
 
 /// 歌词下载 / 本地歌词库 / 分享 / 嵌入调度。
 ///
-/// 落盘位置：getExternalStorageDirectory()/md3_lyrics —— 也就是
-/// /storage/emulated/0/Android/data/<applicationId>/files/md3_lyrics，
-/// 包名由系统带出，不写死；与 md3_downloads、md3_cache 平级。
+/// 新下载的落盘位置：**外置 cache 区**独立夹子 ——
+/// /storage/emulated/0/Android/data/<applicationId>/cache/md3_lyrics，
+/// 走 getExternalCacheDirectories()，系统「清除缓存」直接清得掉。
+/// 包名由系统带出，不写死；**不混进 md3_cache**，免得 App 内「清除自动缓存」
+/// 把用户特意下载的歌词顺手删了。
+/// 旧版写在 files/md3_lyrics 的歌词：不删、不迁、不写，只作为「已下载歌词」
+/// 页的兼容读源（rows() 两处都扫，同名以新夹子为准）。
 /// 一首歌只有一个歌词文件，文件名不带音质标记。
 class LyricDownloadService {
   LyricDownloadService._();
@@ -62,17 +66,30 @@ class LyricDownloadService {
   /// 与已下载页共用同一个刷新信号，下载/删除后立刻重列。
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
+  /// 新写入一律进系统认得是缓存的外置 cache 区。
   Future<Directory> _ensureDir() async {
-    final ext = await getExternalStorageDirectory();
-    final base = ext ?? await getApplicationDocumentsDirectory();
+    final caches = await getExternalCacheDirectories();
+    final base = (caches != null && caches.isNotEmpty)
+        ? caches.first
+        : await getTemporaryDirectory();
     final dir = Directory('${base.path}${Platform.pathSeparator}$dirName');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
 
-  static Future<String> lyricDirPath() async {
+  /// 旧版 files 区目录：只读兼容，不删不写。
+  static Future<String> legacyDirPath() async {
     final ext = await getExternalStorageDirectory();
     final base = ext ?? await getApplicationDocumentsDirectory();
+    return '${base.path}${Platform.pathSeparator}$dirName';
+  }
+
+  /// 给「三个文件夹」展示用：指向新缓存夹子。
+  static Future<String> lyricDirPath() async {
+    final caches = await getExternalCacheDirectories();
+    final base = (caches != null && caches.isNotEmpty)
+        ? caches.first
+        : await getTemporaryDirectory();
     return '${base.path}${Platform.pathSeparator}$dirName';
   }
 
@@ -144,29 +161,43 @@ class LyricDownloadService {
     }
   }
 
-  /// 「已下载歌词」页的数据源。
+  /// 「已下载歌词」页的数据源：新缓存夹子优先，旧 files 夹子兼容读，同名去重。
   Future<List<Map<String, dynamic>>> rows() async {
     try {
-      final dir = await _ensureDir();
       final out = <Map<String, dynamic>>[];
-      await for (final e in dir.list()) {
-        if (e is! File) continue;
-        final name = e.path.split(Platform.pathSeparator).last;
-        if (!name.toLowerCase().endsWith('.lrc')) continue;
-        final stem = name.substring(0, name.length - 4);
-        final i = stem.lastIndexOf(' - ');
-        final title = i > 0 ? stem.substring(0, i) : stem;
-        final artist = i > 0 ? stem.substring(i + 3) : '';
-        final stat = await e.stat();
-        out.add(<String, dynamic>{
-          'path': e.path,
-          'name': name,
-          'stem': stem,
-          'title': title,
-          'artist': artist,
-          'size': stat.size,
-          'modified': stat.modified.millisecondsSinceEpoch,
-        });
+      final seen = <String>{};
+      final dirs = <String>[(await _ensureDir()).path];
+      try {
+        dirs.add(await legacyDirPath());
+      } catch (_) {}
+      for (final d in dirs) {
+        final dir = Directory(d);
+        if (!await dir.exists()) continue;
+        try {
+          await for (final e in dir.list()) {
+            if (e is! File) continue;
+            final name = e.path.split(Platform.pathSeparator).last;
+            if (!name.toLowerCase().endsWith('.lrc')) continue;
+            // 新夹子里已有同一首歌时，旧夹子那份不再重复列一行。
+            final key = name.toLowerCase();
+            if (seen.contains(key)) continue;
+            seen.add(key);
+            final stem = name.substring(0, name.length - 4);
+            final i = stem.lastIndexOf(' - ');
+            final title = i > 0 ? stem.substring(0, i) : stem;
+            final artist = i > 0 ? stem.substring(i + 3) : '';
+            final stat = await e.stat();
+            out.add(<String, dynamic>{
+              'path': e.path,
+              'name': name,
+              'stem': stem,
+              'title': title,
+              'artist': artist,
+              'size': stat.size,
+              'modified': stat.modified.millisecondsSinceEpoch,
+            });
+          }
+        } catch (_) {}
       }
       out.sort((a, b) => (b['modified'] as int).compareTo(a['modified'] as int));
       return out;
