@@ -443,13 +443,15 @@ class LyricTagWriter {
       final side =
           '${File(audioPath).parent.path}${Platform.pathSeparator}$stem.lrc';
       final f = File(side);
-      if (await f.exists()) {
-        return LyricEmbedResult(LyricEmbedKind.sidecar,
-            '$why；同目录已有同名 .lrc，未改动');
-      }
+      final existed = await f.exists();
+      // 有歌词就覆盖：同名 .lrc 一律用本次内容重写，原音频文件不碰。
       await f.writeAsString(text, flush: true);
-      return const LyricEmbedResult(
-          LyricEmbedKind.sidecar, '已放同名 .lrc 到歌曲旁（原音频未改）');
+      return LyricEmbedResult(
+        LyricEmbedKind.sidecar,
+        existed
+            ? '$why；已用新歌词覆盖同目录同名 .lrc（原音频未改）'
+            : '$why；已放同名 .lrc 到歌曲旁（原音频未改）',
+      );
     } catch (_) {
       return LyricEmbedResult(
           LyricEmbedKind.failed, '$why；外挂也没写成，原文件未动');

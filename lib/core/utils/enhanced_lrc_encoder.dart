@@ -39,37 +39,61 @@ class EnhancedLrcEncoder {
     final usedRoma = <int>{};
 
     final buf = StringBuffer();
-    buf.writeln('[ti:${title.replaceAll('\n', ' ').trim()}]');
-    buf.writeln('[ar:${artist.replaceAll('\n', ' ').trim()}]');
+    buf.writeln('[ti:${_safeBody(title)}]');
+    buf.writeln('[ar:${_safeBody(artist)}]');
     buf.writeln('[by:MD3Music 歌词下载]');
     for (final row in rows) {
       buf.writeln(row.text);
       final t = _nearest(trans, row.ms, usedTrans);
-      if (t != null) buf.writeln('${_fmt(row.ms)}$t');
+      if (t != null) buf.writeln('${_fmt(row.ms)}${_safeBody(t)}');
       final r = _nearest(roma, row.ms, usedRoma);
-      if (r != null) buf.writeln('${_fmt(row.ms)}$r');
+      if (r != null) buf.writeln('${_fmt(row.ms)}${_safeBody(r)}');
     }
     return buf.toString().trimRight() + '\n';
   }
 
   /// KRC 明文 → 尖括号逐字行。无逐字信息的行（间奏）只留行时间戳。
+  ///
+  /// 注意：行首用 `[mm:ss.mmm]`，字级标签用**裸** `mm:ss.mmm` 包在尖括号里，
+  /// 即 `<00:08.803>字`。绝不能写成 `<[00:08.803]>字` —— 尖括号里再套一层
+  /// 方括号不是增强 LRC，播放器会直接读废。
   static List<_Row> _fromKrc(String text) {
     final List<_Row> out = <_Row>[];
     for (final line in KrcParser.parse(text)) {
       final stamp = _fmt(line.startTime);
       if (line.words.isEmpty) {
-        final plain = line.text == '\u00A0' ? '' : line.text.trim();
+        final plain = line.text == '\u00A0' ? '' : _safeBody(line.text);
         out.add(_Row(line.startTime, '$stamp$plain'));
         continue;
       }
       final sb = StringBuffer(stamp);
       for (final w in line.words) {
-        sb.write('<${_fmt(w.startTime)}>${w.text}');
+        final word = _safeWord(w.text);
+        if (word.isEmpty) continue;
+        final at = w.startTime < 0 ? 0 : w.startTime;
+        sb.write('<${_fmtBare(at)}>$word');
       }
-      out.add(_Row(line.startTime, sb.toString()));
+      if (sb.length == stamp.length) {
+        out.add(_Row(line.startTime, stamp));
+      } else {
+        out.add(_Row(line.startTime, sb.toString()));
+      }
     }
     return out;
   }
+
+  /// 字文本净化：去掉换行/控制字符，并把会被误认成标签的尖括号、方括号
+  /// 换成全角。不净化时，KRC 里偶然夹的换行会把一行 LRC 撕成几段无时间戳
+  /// 的续行，歌词直接报废。普通空格保留（英文歌词单词间不能吃掉）。
+  static String _safeWord(String raw) => raw
+      .replaceAll(RegExp(r'[\r\n\t\u0000-\u001f\u007f]'), '')
+      .replaceAll('<', '\u2039')
+      .replaceAll('>', '\u203a')
+      .replaceAll('[', '\u3010')
+      .replaceAll(']', '\u3011');
+
+  /// 行级正文（间奏行 / LRC 降级 / 翻译音译行）同样不许出现物理换行。
+  static String _safeBody(String raw) => _safeWord(raw).trim();
 
   /// 无 KRC 时降级：普通 LRC 原样保留（逐字能力缺失，但翻译/音译照常补）。
   static List<_Row> _fromLrc(String text) {
@@ -80,7 +104,7 @@ class EnhancedLrcEncoder {
       final m = _lineStamp.firstMatch(line);
       if (m == null) continue;
       final ms = _ms(m);
-      final body = line.replaceAll(_anyStamp, '').trim();
+      final body = _safeBody(line.replaceAll(_anyStamp, ''));
       if (body.isEmpty) continue;
       out.add(_Row(ms, '${_fmt(ms)}$body'));
     }
@@ -95,7 +119,7 @@ class EnhancedLrcEncoder {
       final line = raw.trim();
       final stamps = _anyStamp.allMatches(line).toList();
       if (stamps.isEmpty) continue;
-      final body = line.replaceAll(_anyStamp, '').trim();
+      final body = _safeBody(line.replaceAll(_anyStamp, ''));
       if (body.isEmpty) continue;
       for (final m in stamps) {
         final ms = _ms(m);
@@ -147,12 +171,17 @@ class EnhancedLrcEncoder {
     return min * 60000 + sec * 1000 + (int.tryParse(frac) ?? 0);
   }
 
-  static String _fmt(int ms) {
-    final min = (ms ~/ 60000).toString().padLeft(2, '0');
-    final sec = ((ms % 60000) ~/ 1000).toString().padLeft(2, '0');
-    final millis = (ms % 1000).toString().padLeft(3, '0');
-    return '[$min:$sec.$millis]';
+  /// 裸时间戳 `mm:ss.mmm`（不带方括号），专供 `<...>` 字级标签使用。
+  static String _fmtBare(int ms) {
+    final t = ms < 0 ? 0 : ms;
+    final min = (t ~/ 60000).toString().padLeft(2, '0');
+    final sec = ((t % 60000) ~/ 1000).toString().padLeft(2, '0');
+    final millis = (t % 1000).toString().padLeft(3, '0');
+    return '$min:$sec.$millis';
   }
+
+  /// 行首时间戳 `[mm:ss.mmm]`。
+  static String _fmt(int ms) => '[${_fmtBare(ms)}]';
 }
 
 class _Row {
