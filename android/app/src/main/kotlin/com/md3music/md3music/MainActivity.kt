@@ -1301,18 +1301,32 @@ class MainActivity : FlutterActivity() {
                                     treeUri,
                                     DocumentsContract.getTreeDocumentId(treeUri)
                                 )
-                                val created = contentResolver.insert(
+                                // 按扩展名给具体 mime：部分车机 / 定制 ROM 的
+                                // DocumentsProvider 拒绝 "audio/*" 通配类型，insert 直接返回 null。
+                                val mime = audioMimeFor(name)
+                                var created = contentResolver.insert(
                                     parent,
                                     ContentValues().apply {
                                         put(DocumentsContract.Document.COLUMN_DISPLAY_NAME, name)
-                                        put(DocumentsContract.Document.COLUMN_MIME_TYPE, "audio/*")
+                                        put(DocumentsContract.Document.COLUMN_MIME_TYPE, mime)
                                     }
-                                ) ?: throw IllegalStateException("createDocument returned null")
+                                )
+                                if (created == null) {
+                                    // insert 不给文档时走标准 createDocument 兜底。
+                                    created = DocumentsContract.createDocument(
+                                        contentResolver, parent, mime, name
+                                    )
+                                }
+                                if (created == null) {
+                                    throw IllegalStateException("createDocument returned null (mime=$mime)")
+                                }
                                 contentResolver.openOutputStream(created)?.use { os ->
                                     java.io.File(src).inputStream().use { it.copyTo(os) }
                                 } ?: throw IllegalStateException("openOutputStream returned null")
                                 runOnUiThread { result.success(created.toString()) }
                             } catch (e: Exception) {
+                                // 失败必须落日志：以前整段静默，导出的诊断里一行都捞不到。
+                                Log.e("CopyToTree", "导出失败 name=$name src=$src", e)
                                 runOnUiThread { result.error("COPY_FAILED", e.message, null) }
                             }
                         }.start()
@@ -1844,5 +1858,22 @@ class MainActivity : FlutterActivity() {
         pipChannel = null
         pipVideoActive = false
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+
+/** 自选目录导出用：按扩展名给具体 mime，避免 "audio/*" 被部分 ROM 的 DocumentsProvider 拒绝。 */
+private fun audioMimeFor(name: String): String {
+    val ext = name.substringAfterLast('.', "").trim().toLowerCase()
+    return when (ext) {
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        "m4a", "mp4", "m4b" -> "audio/mp4"
+        "aac" -> "audio/aac"
+        "ogg", "oga", "opus" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "wma" -> "audio/x-ms-wma"
+        "ape" -> "audio/x-ape"
+        "aiff", "aif" -> "audio/x-aiff"
+        else -> "application/octet-stream"
     }
 }
