@@ -1863,7 +1863,7 @@ class MainActivity : FlutterActivity() {
 
 // 自选目录导出用：按扩展名给具体 mime，避免 audio 通配类型被部分 ROM 的 DocumentsProvider 拒绝。
 private fun audioMimeFor(name: String): String {
-    val ext = name.substringAfterLast('.', "").trim().toLowerCase()
+    val ext = name.substringAfterLast('.', "").trim().lowercase()
     return when (ext) {
         "mp3" -> "audio/mpeg"
         "flac" -> "audio/flac"
