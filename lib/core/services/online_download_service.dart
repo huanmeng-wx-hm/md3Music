@@ -12,6 +12,7 @@ import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import '../../services/kugou_server.dart';
 import 'download_dir_service.dart';
+import '../utils/audio_tag_writer.dart';
 
 /// 一条下载/缓存任务的状态（「已下载」页顶部用）。
 enum DownloadStatus { downloading, done, failed }
@@ -456,6 +457,41 @@ class OnlineDownloadService {
     }
   }
 
+  /// 菜单「下载」专属：给最终落盘/复用的那份补写元信息。
+  ///
+  /// 只写歌名 / 歌手 / 专辑三样；不写封面、不拉封面、不碰原有封面。
+  /// 只要按了下载按钮，无论新下、缓存命中、默认目录翻 pinned、
+  /// 还是自选目录 SAF 复制，出去的文件都带这三样。
+  /// 播放时的自动缓存（ensureCached）不经过这里，不受影响。
+  Future<void> _ensureDownloadMeta(String path, Song song) async {
+    try {
+      final title = song.title.trim().isEmpty ? song.id : song.title.trim();
+      final artist = isUnknownArtist(song.artist) ? '' : song.artist.trim();
+      final album = isUnknownAlbum(song.album) ? '' : song.album.trim();
+      final res = await AudioTagWriter.ensure(
+        path,
+        title: title,
+        artist: artist,
+        album: album,
+      );
+      debugPrint('[DownloadMeta] ${res.kind.name} ${res.message} path=$path');
+    } catch (_) {
+      // 元信息写失败绝不拖死下载：音频本身仍是好的。
+      debugPrint('[DownloadMeta] 补写异常，已跳过 path=$path');
+    }
+  }
+
+  /// SAF 导出统一入口：service 内部已吞异常，这里再兜一层，
+  /// 保证「导出失败」不会把「下载成功」拖成失败，也不会谎报成功。
+  Future<bool?> _exportToCustomDir(String path) async {
+    try {
+      return await DownloadDirService.instance.exportFile(path);
+    } catch (e) {
+      debugPrint('[DownloadDir] 导出外层异常: $e');
+      return false;
+    }
+  }
+
   /// 菜单「下载」用。两条路，按「有没有设自选目录」分开：
   ///
   /// ① 默认下载目录（没设自选）：完全照旧 —— 命中同档就翻 pinned 归到
@@ -488,9 +524,9 @@ class OnlineDownloadService {
     final cached = await _cacheFor(song.id, quality);
     if (cached != null) {
       // 缓存那份原地不动：不翻 pinned、不 relocate、不重下、不写「已下载」。
-      try {
-        await DownloadDirService.instance.exportFile(cached);
-      } catch (_) {}
+      // 但「按了下载按钮」就必须带元信息，导出前先补，复制出去的才有标签。
+      await _ensureDownloadMeta(cached, song);
+      final ok = await _exportToCustomDir(cached);
       _putTask(DownloadTask(
         id: song.id,
         title: song.title,
@@ -500,7 +536,11 @@ class OnlineDownloadService {
       )
         ..status = DownloadStatus.done
         ..progress = 1
-        ..message = '缓存已有这一档，已复制到自选目录');
+        ..message = ok == false
+            ? '已存缓存，导出到自选目录失败（见日志）'
+            : (ok == true
+                ? '缓存已有这一档，已复制到自选目录'
+                : '缓存已有这一档，未设自选目录'));
       _bump();
       return cached;
     }
@@ -512,11 +552,23 @@ class OnlineDownloadService {
       pinned: false,
       title: song.title,
       artist: song.artist,
+      song: song,
     );
     if (path != null) {
-      try {
-        await DownloadDirService.instance.exportFile(path);
-      } catch (_) {}
+      final ok = await _exportToCustomDir(path);
+      _putTask(DownloadTask(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        quality: quality,
+        pinned: true,
+      )
+        ..status = DownloadStatus.done
+        ..progress = 1
+        ..message = ok == false
+            ? '已存缓存，导出到自选目录失败（见日志）'
+            : (ok == true ? '已下载并复制到自选目录' : '已下载，未设自选目录'));
+      _bump();
     }
     return path;
   }
@@ -537,6 +589,7 @@ class OnlineDownloadService {
       await _relocateAll();
       await _save();
       final pinnedPath = await _localFor(song.id, quality) ?? hit;
+      await _ensureDownloadMeta(pinnedPath, song);
       _putTask(DownloadTask(
         id: song.id,
         title: song.title,
@@ -556,6 +609,7 @@ class OnlineDownloadService {
       pinned: true,
       title: song.title,
       artist: song.artist,
+      song: song,
     );
   }
 
@@ -565,6 +619,7 @@ class OnlineDownloadService {
     required bool pinned,
     String? title,
     String? artist,
+    Song? song,
   }) async {
     final key = '$id|$quality';
     if (_inFlight.contains(key)) return null;
@@ -584,6 +639,7 @@ class OnlineDownloadService {
         pinned: pinned,
         title: title,
         artist: artist,
+        song: song,
         task: task,
       );
       if (task.status == DownloadStatus.downloading) {
@@ -620,6 +676,7 @@ class OnlineDownloadService {
     required DownloadTask task,
     String? title,
     String? artist,
+    Song? song,
   }) async {
     // 本地 API 服务冷启动可能还没起来：最多等 4 秒，别把点播拖死。
     try {
@@ -692,6 +749,11 @@ class OnlineDownloadService {
       }
       if (file.existsSync()) file.deleteSync();
       part.renameSync(file.path);
+      // 菜单「下载」专属：先补元信息，再走下面的 SAF 导出，
+      // 这样复制到自选目录的那份也带标签。自动缓存 song==null 不写。
+      if (song != null) {
+        await _ensureDownloadMeta(file.path, song);
+      }
     } catch (_) {
       // CDN 地址过期 / 断网 / 被掐断 / 写不进手机
       if (part.existsSync()) part.deleteSync();
@@ -721,9 +783,15 @@ class OnlineDownloadService {
     // 手动下载额外导出一份到「设置 → 下载目录」选的系统目录；
     // 没选过就只落私有目录，绝不自动弹窗。播放缓存不导出。
     if (pinned) {
-      try {
-        await DownloadDirService.instance.exportFile(file.path);
-      } catch (_) {}
+      final ok = await _exportToCustomDir(file.path);
+      if (ok == false) {
+        task.message = '已存私有目录，导出到自选目录失败（见日志）';
+        _notifyTasks();
+      } else if (ok == true) {
+        task.message = '已复制到自选目录';
+        _notifyTasks();
+      }
+      // ok == null：没设自选目录，保持原有空 message，不谎报。
     }
     return file.path;
   }

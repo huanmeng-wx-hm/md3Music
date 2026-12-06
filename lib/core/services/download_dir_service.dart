@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -28,12 +29,27 @@ class DownloadDirService {
       if (uri == null || uri.isEmpty) return null;
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_key, uri);
+      // 选完立刻补一次持久化授权，别等重启后才发现 URI 只读。
+      await _restorePermission(uri);
       return uri;
-    } on PlatformException catch (_) {
+    } on PlatformException catch (e) {
       // 系统没有 DocumentsUI（部分 TV / 定制 ROM），静默跳过。
+      debugPrint('[DownloadDir] pickFolder 不可用: ${e.message}');
       return null;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[DownloadDir] pickFolder 异常: $e');
       return null;
+    }
+  }
+
+  /// ROM 不给 persistable 时，URI 仍会存进 SharedPreferences、设置页照样显示
+  /// 「已设置」，但重启后写权限已经没了。这里补领一次；不支持的 ROM 记日志放行。
+  Future<void> _restorePermission(String uri) async {
+    try {
+      await _ch.invokeMethod<bool>(
+          'getPersistedUriPermission', <String, String>{'uri': uri});
+    } catch (e) {
+      debugPrint('[DownloadDir] 持久化授权补领失败（ROM 可能不支持）: $e');
     }
   }
 
@@ -44,19 +60,43 @@ class DownloadDirService {
   }
 
   /// 把已落盘的手动下载文件复制一份到自选目录。
-  /// 没在设置里选过就直接返回，**不弹选择器**；任何失败都静默，绝不拖垮下载。
-  Future<void> exportFile(String srcPath) async {
+  ///
+  /// 返回：null = 没设自选目录（无需导出，不算失败）；true = 复制成功；
+  /// false = 失败（详细原因已写 [DownloadDir] 日志，不再静默吞掉）。
+  /// 没在设置里选过就**不弹选择器**；失败绝不拖垮下载本身。
+  Future<bool?> exportFile(String srcPath) async {
+    final String? uri;
     try {
-      final uri = await treeUri;
-      if (uri == null || uri.isEmpty) return;
+      uri = await treeUri;
+    } catch (e) {
+      debugPrint('[DownloadDir] 读取目录设置失败: $e');
+      return false;
+    }
+    if (uri == null || uri.isEmpty) return null;
 
-      final name = _safeName(srcPath);
-      await _ch.invokeMethod<String>('copyToTree', <String, String>{
+    // 每次导出前补一次授权：重启后 persisted URI 可能已失效。
+    await _restorePermission(uri);
+
+    final name = _safeName(srcPath);
+    try {
+      final created = await _ch.invokeMethod<String>('copyToTree', <String, String>{
         'treeUri': uri,
         'srcPath': srcPath,
         'fileName': name,
       });
-    } catch (_) {}
+      if (created == null || created.isEmpty) {
+        debugPrint('[DownloadDir] 导出未返回文档 URI: $name');
+        return false;
+      }
+      debugPrint('[DownloadDir] 导出成功 $name -> $created');
+      return true;
+    } on PlatformException catch (e) {
+      debugPrint('[DownloadDir] 导出失败 ${e.code}: ${e.message} / $name');
+      return false;
+    } catch (e) {
+      debugPrint('[DownloadDir] 导出异常: $e / $name');
+      return false;
+    }
   }
 
   static String _safeName(String path) {
