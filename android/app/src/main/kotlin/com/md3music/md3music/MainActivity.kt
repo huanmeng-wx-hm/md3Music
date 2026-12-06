@@ -15,6 +15,7 @@ import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -1297,35 +1298,84 @@ class MainActivity : FlutterActivity() {
                         Thread {
                             try {
                                 val treeUri = Uri.parse(tree)
-                                val parent = DocumentsContract.buildChildDocumentsUriUsingTree(
-                                    treeUri,
-                                    DocumentsContract.getTreeDocumentId(treeUri)
+                                val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                                    treeUri, treeDocId
                                 )
-                                // 按扩展名给具体 mime：部分车机 / 定制 ROM 的
-                                // DocumentsProvider 拒绝 audio 通配类型，insert 直接返回 null。
+                                val dirUri = DocumentsContract.buildDocumentUriUsingTree(
+                                    treeUri, treeDocId
+                                )
                                 val mime = audioMimeFor(name)
-                                var created = contentResolver.insert(
-                                    parent,
-                                    ContentValues().apply {
-                                        put(DocumentsContract.Document.COLUMN_DISPLAY_NAME, name)
-                                        put(DocumentsContract.Document.COLUMN_MIME_TYPE, mime)
-                                    }
-                                )
+                                val srcFile = File(src)
+
+                                // ① insert：部分车机 ROM 的 DocumentsProvider 是直接抛
+                                //    "Insert not supported"，不是返回 null。必须吞掉异常，
+                                //    否则后面 createDocument 永远没机会跑。
+                                var created: Uri? = try {
+                                    contentResolver.insert(
+                                        childrenUri,
+                                        ContentValues().apply {
+                                            put(DocumentsContract.Document.COLUMN_DISPLAY_NAME, name)
+                                            put(DocumentsContract.Document.COLUMN_MIME_TYPE, mime)
+                                        }
+                                    )
+                                } catch (e: Exception) {
+                                    Log.w("CopyToTree", "insert 不被支持，转 createDocument: ${e.message}")
+                                    null
+                                }
+
+                                // ② createDocument 走 provider 的 call(METHOD_CREATE_DOCUMENT)，
+                                //    与 insert 不是同一条路径；parent 必须用 document URI。
                                 if (created == null) {
-                                    // insert 不给文档时走标准 createDocument 兜底。
-                                    created = DocumentsContract.createDocument(
-                                        contentResolver, parent, mime, name
+                                    created = try {
+                                        DocumentsContract.createDocument(
+                                            contentResolver, dirUri, mime, name
+                                        )
+                                    } catch (e: Exception) {
+                                        Log.w("CopyToTree", "createDocument 失败: ${e.message}")
+                                        null
+                                    }
+                                }
+
+                                // ③ 写流（openOutputStream 也可能不被支持）
+                                var writtenUri: String? = null
+                                if (created != null) {
+                                    try {
+                                        val os = contentResolver.openOutputStream(created)
+                                        if (os != null) {
+                                            os.use { out -> srcFile.inputStream().use { it.copyTo(out) } }
+                                            writtenUri = created.toString()
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.w("CopyToTree", "SAF 写流失败: ${e.message}")
+                                    }
+                                }
+
+                                // ④ SAF 全线不通：把 tree URI 反解成真实目录，File 直写。
+                                //    车机多数是内部存储 / 外置 SD，反解后可直接写。
+                                if (writtenUri == null) {
+                                    val dir = treeToRealDir(treeUri, treeDocId)
+                                    if (dir != null) {
+                                        val target = File(dir, name)
+                                        srcFile.inputStream().use { input ->
+                                            target.outputStream().use { output -> input.copyTo(output) }
+                                        }
+                                        if (target.exists() && target.length() == srcFile.length()) {
+                                            writtenUri = "file://${target.absolutePath}"
+                                            Log.i("CopyToTree", "降级真实路径直写成功: ${target.absolutePath}")
+                                        }
+                                    }
+                                }
+
+                                if (writtenUri == null) {
+                                    throw IllegalStateException(
+                                        "insert/createDocument/直写均失败 " +
+                                            "authority=${treeUri.authority} docId=$treeDocId mime=$mime src=$src"
                                     )
                                 }
-                                if (created == null) {
-                                    throw IllegalStateException("createDocument returned null (mime=$mime)")
-                                }
-                                contentResolver.openOutputStream(created)?.use { os ->
-                                    java.io.File(src).inputStream().use { it.copyTo(os) }
-                                } ?: throw IllegalStateException("openOutputStream returned null")
-                                runOnUiThread { result.success(created.toString()) }
+                                val done = writtenUri
+                                runOnUiThread { result.success(done) }
                             } catch (e: Exception) {
-                                // 失败必须落日志：以前整段静默，导出的诊断里一行都捞不到。
                                 Log.e("CopyToTree", "导出失败 name=$name src=$src", e)
                                 runOnUiThread { result.error("COPY_FAILED", e.message, null) }
                             }
@@ -1858,6 +1908,27 @@ class MainActivity : FlutterActivity() {
         pipChannel = null
         pipVideoActive = false
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+
+/// 把 ACTION_OPEN_DOCUMENT_TREE 返回的 tree URI 反解成真实文件系统目录。
+/// 对 com.android.externalstorage.documents（内部存储 / 外置 SD）有效；
+/// 车机自定义 provider 解不出时返回 null，由调用方把 authority 落日志交下一轮定位。
+private fun treeToRealDir(treeUri: Uri, treeDocId: String): String? {
+    return try {
+        if (treeUri.authority != "com.android.externalstorage.documents") return null
+        val sep = treeDocId.indexOf(':')
+        val vol = if (sep > 0) treeDocId.substring(0, sep) else treeDocId
+        val rel = if (sep > 0) treeDocId.substring(sep + 1).trim('/') else ""
+        val base = if (vol.equals("primary", ignoreCase = true)) {
+            Environment.getExternalStorageDirectory().absolutePath
+        } else {
+            "/storage/$vol"
+        }
+        val dir = File(if (rel.isEmpty()) base else "$base/$rel")
+        if (dir.isDirectory || dir.mkdirs()) dir.absolutePath else null
+    } catch (e: Exception) {
+        null
     }
 }
 
