@@ -2479,6 +2479,7 @@ class AudioPlaybackService : Service() {
                             call.argument<Boolean>(FloatingLyricService.EXTRA_DOUBLE_LINE),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_OPACITY) as? Number)?.toInt(),
                             call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED),
+                            call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_START) as? Number)?.toInt(),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_END) as? Number)?.toInt(),
                             (call.argument<Any?>(FloatingLyricService.EXTRA_UNPLAYED_COLOR) as? Number)?.toInt(),
