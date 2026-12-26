@@ -94,6 +94,7 @@ import '../../providers/car_mode_provider.dart';
 import '../sound/sounds_page.dart';
 import 'equalizer_settings_page.dart';
 import 'desktop_lyric_settings_panel.dart';
+import 'status_bar_lyric_settings_page.dart';
 import 'settings_group_heading.dart';
 import 'settings_navigation.dart';
 import 'settings_two_pane.dart';
@@ -2419,6 +2420,19 @@ class _SettingsPageState extends State<SettingsPage>
         // search-item: 桌面歌词外观 | 双行 单行 行数 透明度 不透明度 背景 黑底
         // search-item: 桌面歌词外观 | 渐变 配色 颜色 已唱 未唱 预设 锁定 解锁 点击穿透 允许左右移动 横向拖动
         const DesktopLyricSettingsPanel(),
+        _buildGroupLabel('悬浮窗状态栏歌词', colorScheme),
+        // search: 状态栏 歌词 悬浮窗 顶部 单行 酷狗
+        ListTile(
+          leading: const Icon(Icons.vertical_align_top),
+          title: const Text('悬浮窗状态栏歌词'),
+          subtitle: const Text('顶部单行显示、位置、大小、颜色与歌词选项'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => const StatusBarLyricSettingsPage(),
+            ),
+          ),
+        ),
         _buildGroupLabel('蓝牙歌词', colorScheme),
         // search: 蓝牙
         SwitchListTile(
