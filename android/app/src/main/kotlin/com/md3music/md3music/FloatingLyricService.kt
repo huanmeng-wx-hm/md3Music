@@ -62,11 +62,32 @@ class FloatingLyricService : Service() {
     private var lyricText1: GradientTextView? = null
     private var lyricText2: GradientTextView? = null
     private var params: WindowManager.LayoutParams? = null
+    private var statusLyricView: StatusBarLyricView? = null
+    private var statusParams: WindowManager.LayoutParams? = null
+    private var statusBarMode = false
+    private var statusFontDp = 14f
+    private var statusPortraitWidthPercent = 30
+    private var statusLandscapeWidthPercent = 55
+    // ===== 悬浮窗状态栏歌词自定义项（椒盐式面板） =====
+    // 左右位置：窗口中心占屏宽百分比；上下位置：px；宽度：dp；字号：连续 dp。
+    private var sblXPercent = 55
+    private var sblYPx = 2
+    private var sblWidthDp = 150
+    private var sblColor = 0xFF5BC8FF.toInt()
+    private var sblOutline = false
+    private var sblAlignLeft = false
+    private var sblHiddenByPlayer = false
+    private var lastLyric = ""
+    private var lastWords: List<WordTiming> = emptyList()
+    private var lastLyricPosition = 0L
+    private var lastPlaybackPosition = 0L
     // SCREEN_OFF/ON 广播接收器（onCreate 注册，onDestroy 注销）
     private var screenReceiver: BroadcastReceiver? = null
 
-    // touch/drag — vertical only
+    // touch/drag；横向是否生效由 allowHorizontalMove 决定。
+    private var initialX = 0
     private var initialY = 0
+    private var initialTouchX = 0f
     private var initialTouchY = 0f
     private var isDragging = false
     private var dragStartTime = 0L
@@ -77,6 +98,7 @@ class FloatingLyricService : Service() {
     /// 本次按下的落点是否在上区（歌词预览）；只有落在上区的轻点才展开/收起。
     private var touchOnLyricArea = false
     private var locked = false
+    private var allowHorizontalMove = false
 
     // config
     private var fontSizeSp = 18f
@@ -150,7 +172,49 @@ class FloatingLyricService : Service() {
         // AudioPlaybackService 保活通知用 1002，这里用 1003 保持唯一。
         const val NOTIFICATION_ID = 1003
         private const val PREFS_NAME = "floating_lyric"
+        private const val KEY_X_PX = "x_px"
         private const val KEY_Y_PX = "y_px"
+        const val KEY_STATUS_MODE = "status_bar_mode"
+        const val PREFS_STATUS_NAME = PREFS_NAME
+        const val EXTRA_STATUS_FONT_DP = "statusFontDp"
+        const val EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT = "statusPortraitWidthPercent"
+        const val EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT = "statusLandscapeWidthPercent"
+        // 状态栏歌词自定义配置：Dart 通道参数名与持久化键分开，避免与桌面歌词配置串线。
+        const val EXTRA_SBL_X_PERCENT = "sblXPercent"
+        const val EXTRA_SBL_Y_PX = "sblYPx"
+        const val EXTRA_SBL_WIDTH_DP = "sblWidthDp"
+        const val EXTRA_SBL_FONT_DP = "sblFontDp"
+        const val EXTRA_SBL_COLOR = "sblColor"
+        const val EXTRA_SBL_OUTLINE = "sblOutline"
+        const val EXTRA_SBL_ALIGN_LEFT = "sblAlignLeft"
+        const val EXTRA_SBL_HIDDEN = "hidden"
+        const val KEY_SBL_X_PERCENT = "sbl_x_percent"
+        const val KEY_SBL_Y_PX = "sbl_y_px"
+        const val KEY_SBL_WIDTH_DP = "sbl_width_dp"
+        const val KEY_SBL_COLOR = "sbl_color"
+        const val KEY_SBL_OUTLINE = "sbl_outline"
+        const val KEY_SBL_ALIGN_LEFT = "sbl_align_left"
+        const val KEY_SBL_HIDDEN_BY_PLAYER = "sbl_hidden_by_player"
+        private const val KEY_STATUS_FONT_DP = "status_bar_font_dp"
+
+        /** 无论服务实例是否在，都先把配置落盘，保证服务被系统重建后能恢复。 */
+        fun persistStatusBarAppearance(context: Context, args: Map<String, Any?>) {
+            fun intArg(key: String): Int? = (args[key] as? Number)?.toInt()
+            fun boolArg(key: String): Boolean? = args[key] as? Boolean
+            val p = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            intArg(EXTRA_SBL_X_PERCENT)?.let { p.putInt(KEY_SBL_X_PERCENT, it.coerceIn(0, 100)) }
+            intArg(EXTRA_SBL_Y_PX)?.let { p.putInt(KEY_SBL_Y_PX, it.coerceIn(0, 80)) }
+            intArg(EXTRA_SBL_WIDTH_DP)?.let { p.putInt(KEY_SBL_WIDTH_DP, it.coerceIn(60, 360)) }
+            (args[EXTRA_SBL_FONT_DP] as? Number)?.toFloat()?.let {
+                p.putFloat(KEY_STATUS_FONT_DP, it.coerceIn(8f, 24f))
+            }
+            intArg(EXTRA_SBL_COLOR)?.let { p.putInt(KEY_SBL_COLOR, it) }
+            boolArg(EXTRA_SBL_OUTLINE)?.let { p.putBoolean(KEY_SBL_OUTLINE, it) }
+            boolArg(EXTRA_SBL_ALIGN_LEFT)?.let { p.putBoolean(KEY_SBL_ALIGN_LEFT, it) }
+            p.apply()
+        }
+        private const val KEY_STATUS_PORTRAIT_WIDTH_PERCENT = "status_bar_portrait_width_percent"
+        private const val KEY_STATUS_LANDSCAPE_WIDTH_PERCENT = "status_bar_landscape_width_percent"
         // 阶段8：桌面歌词运行标志。开启期间本服务常驻 FGS（1003 可见通知）撑住
         // 进程前台，AudioPlaybackService 据此让位（不再显示保活空通知 1002）。
         @Volatile
@@ -186,6 +250,7 @@ class FloatingLyricService : Service() {
         const val EXTRA_DOUBLE_LINE = "doubleLine"
         const val EXTRA_OPACITY = "opacity"
         const val EXTRA_LOCKED = "locked"
+        const val EXTRA_ALLOW_HORIZONTAL_MOVE = "allowHorizontalMove"
         const val EXTRA_GRADIENT_START = "gradientStart"
         const val EXTRA_GRADIENT_END = "gradientEnd"
         const val EXTRA_UNPLAYED_COLOR = "unplayedColor"
@@ -225,7 +290,23 @@ class FloatingLyricService : Service() {
             return
         }
         createNotificationChannel()
+        // 状态栏模式的初值必须在建视图之前读出来：前台服务可能在 Flutter 下发
+        // 配置之前就被系统恢复，此时只能依赖本地持久化的设置。
+        val statusPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        statusBarMode = statusPrefs.getBoolean(KEY_STATUS_MODE, false)
+        statusFontDp = statusPrefs.getFloat(KEY_STATUS_FONT_DP, 13f).coerceIn(8f, 24f)
+        statusPortraitWidthPercent =
+            statusPrefs.getInt(KEY_STATUS_PORTRAIT_WIDTH_PERCENT, 30).coerceIn(15, 90)
+        statusLandscapeWidthPercent =
+            statusPrefs.getInt(KEY_STATUS_LANDSCAPE_WIDTH_PERCENT, 55).coerceIn(15, 90)
+        // 自定义项在服务 onCreate（窗口建立前）读出，避免被官方三档默认值压回去。
+        readStatusBarAppearance()
+        allowHorizontalMove = getSharedPreferences(
+            "FlutterSharedPreferences", MODE_PRIVATE,
+        ).getBoolean("flutter.settings_dl_allow_horizontal_move", false)
         startForeground(NOTIFICATION_ID, createNotification())
+        // P0-1：静态屏态初值按真实电源状态初始化（避免熄屏中被恢复时误当亮屏）。
+        screenOn = ScreenStateBridge.isScreenOn(this)
         if (!createFloatingView()) {
             Log.w(TAG, "Floating view not created; service stopped")
             MainActivity.completeFloatingStart(false)
@@ -241,12 +322,20 @@ class FloatingLyricService : Service() {
             screenReceiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     screenOn = intent?.action != Intent.ACTION_SCREEN_OFF
+                    if (screenOn) {
+                        statusLyricView?.invalidate()
+                        // 亮屏只恢复逐字 32ms 调度，不拿陈旧的 lastPlaybackPosition
+                        // 调 onKaraokePositionSync（偏差 >150ms 会把基准拉回旧位置，
+                        // 画面逐字回跳）；基准交给下一次 Dart 进度同步校正。
+                        lyricText1?.resumeKaraokeTick()
+                    } else {
+                        // 熄屏真正停表：移除逐字重绘调度，避免 32ms 空转唤醒主线程；
+                        // 位置仍按 elapsedRealtime 估算，亮屏后恢复调度即可续上。
+                        lyricText1?.stopKaraokeTick()
+                    }
                     val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
                         .get("md3music_engine") ?: return
-                    io.flutter.plugin.common.MethodChannel(
-                        engine.dartExecutor.binaryMessenger,
-                        "com.md3music.md3music/floating_lyric"
-                    ).invokeMethod("screenStateChanged", mapOf("on" to screenOn))
+                    ScreenStateBridge.dispatchScreenState(engine, screenOn)
                 }
             }
             val screenFilter = IntentFilter().apply {
@@ -257,13 +346,20 @@ class FloatingLyricService : Service() {
         } catch (_: Exception) {}
         isRunning = true
         instance = this
+        // P0-1：原生窗口起停事件直接驱动 Dart 恢复链（巡检只做触发兜底）。
+        val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
+            .get("md3music_engine")
+        ScreenStateBridge.dispatchFloatingRunningChanged(engine, true)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         // 悬浮窗未创建（服务刚起/已销毁）时无需处理；post 到下一帧按最终
         // displayMetrics 重排，规避个别 ROM 回调时尺寸尚未刷新的时序问题。
-        rootView?.post { relayoutForOrientation() }
+        val target = statusLyricView ?: rootView
+        target?.post {
+            if (statusBarMode) relayoutStatusBar() else relayoutForOrientation()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -296,6 +392,7 @@ class FloatingLyricService : Service() {
                     intent.getBooleanExtra(EXTRA_DOUBLE_LINE, doubleLine),
                     intent.getIntExtra(EXTRA_OPACITY, opacity),
                     intent.getBooleanExtra(EXTRA_LOCKED, locked),
+                    intent.getBooleanExtra(EXTRA_ALLOW_HORIZONTAL_MOVE, allowHorizontalMove),
                     intent.getIntExtra(EXTRA_GRADIENT_START, gradientStart),
                     intent.getIntExtra(EXTRA_GRADIENT_END, gradientEnd),
                     intent.getIntExtra(EXTRA_UNPLAYED_COLOR, unplayedColor),
@@ -303,7 +400,10 @@ class FloatingLyricService : Service() {
                     intent.getIntExtra(EXTRA_PRESET_INDEX, lastPresetIndex),
                     intent.getIntExtra(EXTRA_CUSTOM_GRAD_START, customStart),
                     intent.getIntExtra(EXTRA_CUSTOM_GRAD_END, customEnd),
-                    intent.getIntExtra(EXTRA_CUSTOM_UNPLAYED, customUnplayed)
+                    intent.getIntExtra(EXTRA_CUSTOM_UNPLAYED, customUnplayed),
+                    intent.getFloatExtra(EXTRA_STATUS_FONT_DP, statusFontDp),
+                    intent.getIntExtra(EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT, -1).takeIf { it in 15..90 },
+                    intent.getIntExtra(EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT, -1).takeIf { it in 15..90 }
                 )
             }
             ACTION_SET_PLAYING -> {
@@ -320,14 +420,26 @@ class FloatingLyricService : Service() {
         return START_STICKY
     }
 
-    /// 同进程直达调用入口（MainActivity handler 直接调用，省去 Intent 中转）。
+    /// 同进程直达调用入口（MainActivity / headless 通道直接调用，省去 Intent 中转）。
     /// 与 onStartCommand 分支共用同一实现，保证两条路径行为一致。
     fun handleUpdateLyric(lyric: String, nextLyric: String?, placeholder: String,
                           wordsJson: String, basePosMs: Long) {
-        updateLyric(lyric, nextLyric, placeholder, parseWords(wordsJson), basePosMs)
+        handleUpdateLyric(lyric, nextLyric, placeholder, parseWords(wordsJson), basePosMs)
+    }
+
+    /// P0-3：MethodChannel 直调重载——直接接收已解析的逐字时间轴，省掉
+    /// JSONArray 序列化 + parseWords 解析的二次编解码（Intent 路径仍走字符串重载）。
+    fun handleUpdateLyric(lyric: String, nextLyric: String?, placeholder: String,
+                          words: List<WordTiming>, basePosMs: Long) {
+        lastLyric = placeholder.ifEmpty { lyric }
+        lastWords = words
+        lastLyricPosition = basePosMs
+        updateLyric(lyric, nextLyric, placeholder, words, basePosMs)
     }
 
     fun handleUpdateProgress(pos: Long, dur: Long) {
+        lastPlaybackPosition = pos
+        statusLyricView?.syncPosition(pos, isPlayingFlag)
         progressBar?.updateProgress(pos, dur)
         lyricText1?.onKaraokePositionSync(pos, isPlayingFlag)
     }
@@ -340,14 +452,19 @@ class FloatingLyricService : Service() {
             else android.R.drawable.ic_media_play
         )
         lyricText1?.onKaraokePlayingChanged(isPlayingFlag)
+        statusLyricView?.setPlaying(isPlayingFlag)
+        applyStatusVisibility()
     }
 
     /// 可空参数 = 字段不变（保持与 intent extra 缺省语义一致）
     fun handleSetConfig(fontSize: Float?, displayScale: Float?, doubleLine: Boolean?,
-                        opacity: Int?, locked: Boolean?,
+                        opacity: Int?, locked: Boolean?, allowHorizontalMove: Boolean? = null,
                         gradientStart: Int?, gradientEnd: Int?, unplayedColor: Int?,
                         colorMode: Int?, activePreset: Int?,
-                        customStart: Int?, customEnd: Int?, customUnplayed: Int?) {
+                        customStart: Int?, customEnd: Int?, customUnplayed: Int?,
+                        statusFontDp: Float? = null,
+                        statusPortraitWidthPercent: Int? = null,
+                        statusLandscapeWidthPercent: Int? = null) {
         fontSize?.let { fontSizeSp = it }
         displayScale?.let { this.displayScale = it }
         doubleLine?.let { this.doubleLine = it }
@@ -358,6 +475,10 @@ class FloatingLyricService : Service() {
                 applyLockState()
             }
         }
+        allowHorizontalMove?.let {
+            this.allowHorizontalMove = it
+            if (!it) centerHorizontally(resetSavedPosition = true)
+        }
         gradientStart?.let { this.gradientStart = it }
         gradientEnd?.let { this.gradientEnd = it }
         unplayedColor?.let { this.unplayedColor = it }
@@ -366,7 +487,119 @@ class FloatingLyricService : Service() {
         customStart?.let { this.customStart = it }
         customEnd?.let { this.customEnd = it }
         customUnplayed?.let { this.customUnplayed = it }
+        // 只有状态栏相关设置真的变了才重排窗口：此前每次配置推送都会重置
+        // scrollX 并重排，即便推的是无关的桌面歌词设置。
+        var statusLayoutChanged = false
+        if (statusFontDp != null || statusPortraitWidthPercent != null ||
+            statusLandscapeWidthPercent != null) {
+            val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            statusFontDp?.let {
+                val next = it.coerceIn(8f, 24f)
+                prefs.putFloat(KEY_STATUS_FONT_DP, next)
+                if (this.statusFontDp != next) {
+                    this.statusFontDp = next
+                    statusLyricView?.setFontDp(next)
+                    statusLayoutChanged = true
+                }
+            }
+            statusPortraitWidthPercent?.let {
+                val next = it.coerceIn(15, 90)
+                prefs.putInt(KEY_STATUS_PORTRAIT_WIDTH_PERCENT, next)
+                if (this.statusPortraitWidthPercent != next) {
+                    this.statusPortraitWidthPercent = next
+                    statusLayoutChanged = true
+                }
+            }
+            statusLandscapeWidthPercent?.let {
+                val next = it.coerceIn(15, 90)
+                prefs.putInt(KEY_STATUS_LANDSCAPE_WIDTH_PERCENT, next)
+                if (this.statusLandscapeWidthPercent != next) {
+                    this.statusLandscapeWidthPercent = next
+                    statusLayoutChanged = true
+                }
+            }
+            prefs.apply()
+        }
+        if (statusLayoutChanged && statusLyricView != null) relayoutStatusBar()
         applyConfig()
+    }
+
+    /// 实时切换状态栏模式（供 Dart 设置页调用）。addView 失败时保留原窗口。
+    fun handleSetStatusBarMode(enabled: Boolean): Boolean {
+        if (enabled == statusBarMode) return true
+        val old = statusBarMode
+        statusBarMode = enabled
+        val ok = if (enabled) createStatusBarFloatingView() else createFloatingView()
+        if (!ok) {
+            statusBarMode = old
+            return false
+        }
+        if (enabled) {
+            cancelHeightAnimation()
+            expanded = false
+            lyricText1?.clearKaraoke()
+            rootView?.let { runCatching { windowManager?.removeView(it) } }
+            rootView = null
+            lyricText1 = null
+            lyricText2 = null
+            params = null
+            statusLyricView?.apply {
+                applyStatusAppearance(this)
+                setLine(lastLyric, lastWords, lastPlaybackPosition, isPlayingFlag)
+            }
+        } else {
+            statusLyricView?.let { runCatching { windowManager?.removeView(it) } }
+            statusLyricView = null
+            statusParams = null
+            updateLyric(lastLyric, null, "", lastWords, lastPlaybackPosition)
+            applyConfig()
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(KEY_STATUS_MODE, statusBarMode).apply()
+        updateNotification()
+        return true
+    }
+
+    /** 从本地偏好读回自定义项；onCreate 与通道推送后共用。 */
+    private fun readStatusBarAppearance() {
+        val p = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        statusFontDp = p.getFloat(KEY_STATUS_FONT_DP, 13f).coerceIn(8f, 24f)
+        sblXPercent = p.getInt(KEY_SBL_X_PERCENT, 55).coerceIn(0, 100)
+        sblYPx = p.getInt(KEY_SBL_Y_PX, 2).coerceIn(0, 80)
+        sblWidthDp = p.getInt(KEY_SBL_WIDTH_DP, 150).coerceIn(60, 360)
+        sblColor = p.getInt(KEY_SBL_COLOR, 0xFF5BC8FF.toInt())
+        sblOutline = p.getBoolean(KEY_SBL_OUTLINE, false)
+        sblAlignLeft = p.getBoolean(KEY_SBL_ALIGN_LEFT, false)
+        sblHiddenByPlayer = p.getBoolean(KEY_SBL_HIDDEN_BY_PLAYER, false)
+    }
+
+    /** 配置下发后即时生效：读回偏好 → 重排窗口 → 刷新画笔外观。 */
+    fun handleSetStatusBarConfig() {
+        readStatusBarAppearance()
+        statusLyricView?.let {
+            applyStatusAppearance(it)
+            if (statusBarMode) relayoutStatusBar()
+            it.setLine(lastLyric, lastWords, lastPlaybackPosition, isPlayingFlag)
+        }
+    }
+
+    private fun applyStatusAppearance(view: StatusBarLyricView) {
+        view.setFontDp(statusFontDp)
+        view.setAppearance(sblColor, sblOutline, sblAlignLeft)
+        applyStatusVisibility()
+    }
+
+    /** 播放页隐藏 + 暂停时自动隐藏：两者取或，且只影响状态栏这一路窗口。 */
+    private fun applyStatusVisibility() {
+        statusLyricView?.setShown(!sblHiddenByPlayer && isPlayingFlag)
+    }
+
+    /** 「在播放界面隐藏」由 Dart 播放页 initState/dispose 驱动。 */
+    fun handleSetStatusBarHidden(hidden: Boolean) {
+        sblHiddenByPlayer = hidden
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(KEY_SBL_HIDDEN_BY_PLAYER, hidden).apply()
+        applyStatusVisibility()
     }
 
     private fun hasOverlayPermission(): Boolean =
@@ -382,6 +615,22 @@ class FloatingLyricService : Service() {
         applyLockState()
         sendConfigUpdate()
         updateNotification()
+    }
+
+    /// 关闭横向移动后回到屏幕水平中心；X 坐标的重力原点是屏幕中心。
+    private fun centerHorizontally(resetSavedPosition: Boolean) {
+        params?.let { p ->
+            if (p.x != 0) {
+                p.x = 0
+                try {
+                    windowManager?.updateViewLayout(rootView, p)
+                } catch (_: Exception) {}
+            }
+        }
+        if (resetSavedPosition) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit().putInt(KEY_X_PX, 0).apply()
+        }
     }
 
     /// Apply lock state: toggle click-through
@@ -417,10 +666,10 @@ class FloatingLyricService : Service() {
         lyricText2?.visibility = if (doubleLine) View.VISIBLE else View.GONE
 
         lyricText1?.setGradient(gradientStart, gradientEnd)
-        lyricText2?.setGradient(gradientStart, gradientEnd)
         // 同步未唱色给文本视图（KRC 逐字二分色模式下未唱部分用此色）
         lyricText1?.setUnplayedColor(unplayedColor)
-        lyricText2?.setUnplayedColor(unplayedColor)
+        // 副行（翻译/下一句）始终纯白，不随已唱渐变与未唱色变化 —— 与 Windows 浮窗一致
+        lyricText2?.solidColor = Color.WHITE
 
         // Background opacity
         val bgAlpha = (opacity * 255 / 100).coerceIn(0, 255)
@@ -440,7 +689,14 @@ class FloatingLyricService : Service() {
         // 面板读数与选中态跟着配置走：Dart 侧下发新配置时，悬浮窗内的面板
         // 也不会停留在旧值上（两端共用同一份状态是本项目的既有约定）。
         refreshPanelReadouts()
-        updateLyric(lyricText1?.text?.toString() ?: "", lyricText2?.text?.toString())
+        // 状态栏模式下 lyricText1/2 不存在（读到空串），若照旧调用 updateLyric
+        // 会在每次滑块调整时把正在显示的状态栏歌词整行擦掉。
+        // 状态视图自己持有当前行与时间轴，重绘即可。
+        if (statusBarMode) {
+            statusLyricView?.invalidate()
+        } else {
+            updateLyric(lyricText1?.text?.toString() ?: "", lyricText2?.text?.toString())
+        }
     }
 
     /// 解析 Dart 下发的逐字时间戳 JSON（[{"t":"字","s":起始ms,"d":时长ms}]）。
@@ -470,6 +726,7 @@ class FloatingLyricService : Service() {
         basePosMs: Long = 0L,
     ) {
         val safeLyric = placeholder.ifEmpty { lyric }
+        statusLyricView?.setLine(safeLyric, words, basePosMs, isPlayingFlag)
         val t1 = lyricText1 ?: return
         // 幂等：文本未变不重设，避免 setText 触发无效 invalidate/requestLayout
         // （applyConfig 与 Dart 侧重复推送都会走到这里）
@@ -525,12 +782,18 @@ class FloatingLyricService : Service() {
                        else android.R.drawable.ic_lock_idle_lock
         val lockText = if (locked) "解锁歌词" else "锁定歌词"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("MD3Music 桌面歌词")
-            .setContentText(if (locked) "已锁定 · 点击穿透" else "已开启 · 可拖动")
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(if (statusBarMode) "MD3Music 状态栏位置歌词" else "MD3Music 桌面歌词")
+            .setContentText(
+                if (statusBarMode) "已开启 · 顶部单行 · 点击穿透"
+                else if (locked) "已锁定 · 点击穿透"
+                else "已开启 · 可拖动"
+            )
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
-            .addAction(lockIcon, lockText, lockPendingIntent)
+        // 状态栏模式没有拖动/锁定概念，隐藏锁定按钮。
+        if (!statusBarMode) builder.addAction(lockIcon, lockText, lockPendingIntent)
+        return builder
             .addAction(android.R.drawable.ic_media_pause, "关闭", stopPendingIntent)
             .build()
     }
@@ -548,6 +811,7 @@ class FloatingLyricService : Service() {
         v * resources.displayMetrics.scaledDensity
 
     private fun createFloatingView(): Boolean {
+        if (statusBarMode) return createStatusBarFloatingView()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         // ===== 唯一容器 =====
@@ -577,17 +841,17 @@ class FloatingLyricService : Service() {
             gravity = Gravity.CENTER
         }
         val col = lyricArea as LinearLayout
+        col.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
 
-        // 窗口宽度固定：随文字变化宽度会触发 WindowManager 重定位
-        // （先瞬移后动画回中）。固定后 gravity 居中恒成立，永不跳动。
-        // 只留 16dp 边距：5 个色块（预设×4 + 自定义）+ 分段控件要在内容区排下，
-        // 32dp 时第 5 个色块被裁掉（2026-10-10 用户反馈）。
+        // 折叠时窗口宽度跟随当前歌词，不再固定为屏宽。windowWidthPx 只作为
+        // 长歌词与展开面板时的最大宽度：屏宽 - 16dp，避免超宽/控件被裁。
         windowWidthPx = resources.displayMetrics.widthPixels - dp(16)
-        val fixedWindowWidth = windowWidthPx
 
-        // 歌词文本最大宽度：窗口宽减去根 padding(20×2)，LinearLayout 约束实际生效，
-        // maxWidth 保留为兜底，防止超长歌词撑破窗口
-        lyricMaxWidthPx = fixedWindowWidth - dp(40)
+        // 歌词文本最大宽度：最大窗口宽减去根 padding(20×2)。
+        lyricMaxWidthPx = windowWidthPx - dp(40)
         val lyricMaxWidth = lyricMaxWidthPx
 
         lyricText1 = GradientTextView(this).apply {
@@ -604,6 +868,8 @@ class FloatingLyricService : Service() {
             maxLines = 2
             maxWidth = lyricMaxWidth
             setPadding(dp(8), dp(2), dp(8), dp(6))
+            // 副行始终纯白，不参与渐变/逐字着色（applyConfig 会再次设置，这里兜底）
+            solidColor = Color.WHITE
             visibility = View.GONE
         }
         col.addView(lyricText1)
@@ -682,26 +948,28 @@ class FloatingLyricService : Service() {
         }
 
         params = WindowManager.LayoutParams(
-            fixedWindowWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // Centered horizontally, vertical position adjustable
+            // 以屏幕水平中心为原点，x 是相对中心的偏移；y 是距屏幕顶部的距离。
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            // 允许窗口进入状态栏 / 刘海区域（API 28+）；不加这行部分 ROM 会把负 Y 压回 0。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            val positionPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            // 关闭横向移动后，忽略上次自由拖动留下的 X，强制居中。
+            x = FloatingLyricPosition.restoredCenterX(
+                allowHorizontalMove,
+                positionPrefs.getInt(KEY_X_PX, 0),
+            )
+            if (!allowHorizontalMove) {
+                positionPrefs.edit().putInt(KEY_X_PX, 0).apply()
             }
-            x = 0  // Always centered: X locked to 0
             // 恢复上次拖动位置；clamp 防止换机/旋转后屏幕变矮导致位置落在屏幕外
-            y = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            y = positionPrefs
                 .getInt(KEY_Y_PX, dp(80))
-                .coerceIn(-dp(120), resources.displayMetrics.heightPixels - dp(120))
+                .coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
         }
 
         return try {
@@ -715,6 +983,91 @@ class FloatingLyricService : Service() {
         } catch (e: SecurityException) {
             Log.w(TAG, "Overlay window rejected: ${e.message}")
             false
+        }
+    }
+
+    /**
+     * Status bar overlay remains a regular TYPE_APPLICATION_OVERLAY (not a
+     * SystemUI modification). Portrait and landscape have independent,
+     * user-configurable widths as a percentage of the CURRENT display width.
+     * Default portrait 30% ~= Kugou's measured 363px on 1216px RedMagic;
+     * landscape defaults to 55% so long lyric lines can use more room.
+     * Width can overlap clock/signal areas if the user deliberately widens it.
+     */
+    private fun statusWindowLayout(): WindowManager.LayoutParams {
+        val dm = resources.displayMetrics
+        val screenWidth = dm.widthPixels.coerceAtLeast(1)
+        val minWidth = dp(48).coerceAtMost(screenWidth)
+        val maxWidth = (screenWidth - dp(12)).coerceAtLeast(minWidth)
+        // 宽度按用户设定的 dp；左右位置按「窗口中心占屏宽百分比」换算成 Gravity.TOP|START 的 x。
+        val windowWidth = dp(sblWidthDp).coerceIn(minWidth, maxWidth)
+        val windowHeight = dp((statusFontDp + 7f).roundToInt())
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        return WindowManager.LayoutParams(
+            windowWidth, windowHeight, type, flags, PixelFormat.TRANSPARENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenWidth * sblXPercent / 100f - windowWidth / 2f).roundToInt()
+                .coerceIn(0, (screenWidth - windowWidth).coerceAtLeast(0))
+            y = sblYPx.coerceIn(0, 80)
+            alpha = 1f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setFitInsetsTypes(
+                    android.view.WindowInsets.Type.navigationBars() or
+                    android.view.WindowInsets.Type.captionBar()
+                )
+            }
+        }
+    }
+
+    private fun createStatusBarFloatingView(): Boolean {
+        windowManager = (getSystemService(WINDOW_SERVICE) as WindowManager)
+        val view = StatusBarLyricView(this)
+        val p = statusWindowLayout()
+        return try {
+            windowManager?.addView(view, p)
+            statusLyricView = view
+            statusParams = p
+            applyStatusAppearance(view)
+            view.setLine(lastLyric, lastWords, lastLyricPosition, isPlayingFlag)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to create status lyric overlay: ${e.message}")
+            false
+        }
+    }
+
+    private fun relayoutStatusBar() {
+        val view = statusLyricView ?: return
+        val p = statusParams ?: return
+        val n = statusWindowLayout()
+        p.x = n.x
+        p.y = n.y
+        p.width = n.width
+        p.height = n.height
+        try {
+            windowManager?.updateViewLayout(view, p)
+            view.invalidate()
+        } catch (e: Exception) {
+            // Never hide a failed layout update: ROM-specific overlay rejection
+            // needs a logcat explanation rather than an apparently lost lyric.
+            Log.e(TAG, "Status lyric relayout failed: x=${p.x}, width=${p.width}, height=${p.height}", e)
         }
     }
 
@@ -732,9 +1085,14 @@ class FloatingLyricService : Service() {
         windowWidthPx = newWidth
         lyricMaxWidthPx = newMaxWidth
 
-        p.width = newWidth
+        p.width = if (expanded) newWidth else WindowManager.LayoutParams.WRAP_CONTENT
+        if (expanded) {
+            p.x = FloatingLyricPosition.clampCenterX(
+                p.x, resources.displayMetrics.widthPixels, newWidth,
+            )
+        }
         // 旋转后屏幕高度变化，重新 clamp 纵向位置，防止落在屏幕外
-        p.y = p.y.coerceIn(-dp(120), resources.displayMetrics.heightPixels - dp(120))
+        p.y = p.y.coerceIn(0, resources.displayMetrics.heightPixels - dp(120))
 
         // 换行宽度跟随新窗口宽：更新 maxWidth 后 requestLayout 触发重测量，
         // 渐变 shader 会在下次 onDraw 按新 width 自动重建（见 ensureGradientShader）
@@ -747,12 +1105,39 @@ class FloatingLyricService : Service() {
         try {
             wm.updateViewLayout(root, p)
         } catch (_: Exception) {}
+        if (!expanded) {
+            // WRAP_CONTENT 要等下一帧才有新实际宽度，再按它校准横向位置。
+            root.post {
+                val current = params ?: return@post
+                val width = root.width.takeIf { it > 0 } ?: return@post
+                val nextX = FloatingLyricPosition.clampCenterX(
+                    current.x, resources.displayMetrics.widthPixels, width,
+                )
+                if (nextX == current.x) return@post
+                current.x = nextX
+                try {
+                    wm.updateViewLayout(root, current)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun toggleExpanded() {
         if (isDragging) return
         if (locked) return  // Can't expand when locked
         setExpanded(!expanded, animate = true)
+    }
+
+    /// 折叠时让 WindowManager 按歌词内容测量；展开后恢复面板所需的最大宽度。
+    private fun updateWindowWidthForExpandedState() {
+        val p = params ?: return
+        val target = if (expanded) windowWidthPx
+        else WindowManager.LayoutParams.WRAP_CONTENT
+        if (p.width == target) return
+        p.width = target
+        try {
+            windowManager?.updateViewLayout(rootView, p)
+        } catch (_: Exception) {}
     }
 
     /// 展开 / 收起下区。
@@ -767,11 +1152,13 @@ class FloatingLyricService : Service() {
         val to = if (expand) natural else 0
 
         cancelHeightAnimation()
+        if (expand) updateWindowWidthForExpandedState()
         if (!animate || natural <= 0 || from == to) {
             applyControlHeight(to)
             holder.visibility = if (expand) View.VISIBLE else View.GONE
             holder.alpha = 1f
             releaseControlHeight(holder, to == 0)
+            updateWindowWidthForExpandedState()
             return
         }
 
@@ -779,6 +1166,7 @@ class FloatingLyricService : Service() {
             if (to == 0) holder.visibility = View.GONE
             holder.alpha = 1f
             releaseControlHeight(holder, to == 0)
+            updateWindowWidthForExpandedState()
         }
     }
 
@@ -1520,14 +1908,16 @@ class FloatingLyricService : Service() {
         }
     }
 
-    /// Touch listener: vertical-only drag (X locked at center)
+    /// 拖动歌词：允许横向时 X/Y 同时移动；关闭时 X 保持按下时的值。
     private fun setupTouchListener(view: View) {
         view.setOnTouchListener { _, event ->
             if (locked) return@setOnTouchListener false
 
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    initialX = params?.x ?: 0
                     initialY = params?.y ?: 0
+                    initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
                     dragStartTime = System.currentTimeMillis()
@@ -1539,27 +1929,44 @@ class FloatingLyricService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - initialTouchX
                     val dy = event.rawY - initialTouchY
-                    if (Math.abs(dy) > 10) {
+                    if (kotlin.math.abs(dx) > dp(8) ||
+                        kotlin.math.abs(dy) > dp(8)
+                    ) {
                         isDragging = true
                     }
                     if (isDragging) {
-                        // Only move vertically — X stays at 0 (centered)
-                        params?.y = initialY + dy.toInt()
-                        windowManager?.updateViewLayout(rootView, params)
+                        params?.let { p ->
+                            if (allowHorizontalMove) {
+                                val width = rootView?.width?.takeIf { it > 0 }
+                                    ?: windowWidthPx
+                                p.x = FloatingLyricPosition.clampCenterX(
+                                    initialX + dx.toInt(),
+                                    resources.displayMetrics.widthPixels,
+                                    width,
+                                )
+                            }
+                            p.y = initialY + dy.toInt()
+                        }
+                        try {
+                            windowManager?.updateViewLayout(rootView, params)
+                        } catch (_: Exception) {}
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
-                        params?.y?.let { y ->
+                        params?.let { p ->
                             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                                 .edit()
-                                .putInt(KEY_Y_PX, y)
+                                .putInt(KEY_X_PX, p.x)
+                                .putInt(KEY_Y_PX, p.y)
                                 .apply()
                         }
                     }
-                    if (!isDragging && System.currentTimeMillis() - dragStartTime < 300 &&
+                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        !isDragging && System.currentTimeMillis() - dragStartTime < 300 &&
                         touchOnLyricArea
                     ) {
                         toggleExpanded()
@@ -1576,6 +1983,11 @@ class FloatingLyricService : Service() {
         isRunning = false
         viewAdded = false
         instance = null
+        // 服务销毁时先停掉逐字 32ms 调度（否则 screenOn 复位后视图可能继续自续）
+        lyricText1?.stopKaraokeTick()
+        val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
+            .get("md3music_engine")
+        ScreenStateBridge.dispatchFloatingRunningChanged(engine, false)
         screenReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Exception) {}
         }
@@ -1606,6 +2018,16 @@ class GradientTextView(context: Context) : TextView(context) {
     private var endColor = 0xFFFF00FF.toInt()
     // 未唱色（白色），用于逐字二分色模式下绘制未唱部分
     private var unplayedColor = 0xFFFFFFFF.toInt()
+
+    /// 副行（翻译/下一句）纯色模式：非空时整行固定为该色，
+    /// 不参与已唱渐变与逐字二分色——桌面歌词第二行要求"始终白色不变"，
+    /// 与 Windows 浮窗固定白色绘制保持一致。
+    var solidColor: Int? = null
+        set(value) {
+            field = value
+            gradientShader = null
+            invalidate()
+        }
 
     // P0: 缓存 LinearGradient shader，避免 onDraw 每帧新建对象引发 GC 卡顿。
     // shader 只与颜色和宽度相关，仅在它们变化时重建
@@ -1644,13 +2066,29 @@ class GradientTextView(context: Context) : TextView(context) {
     private val krcClipPath = Path()
 
     private val karaokeTickRunnable = Runnable {
-        if (!karaokeActive) return@Runnable
-        // 熄屏时悬浮窗必然不可见（锁屏歌词是独立的 LockScreenLyricActivity，
-        // 不用本视图），跳过这次重绘可省掉整条 View 遍历 + 合成。
-        // 时钟不冻结：位置仍按 elapsedRealtime 估算，亮屏后下一拍直接补上正确
-        // 进度，无需额外同步（Dart 侧熄屏停 tick 见 desktop_lyric_service
-        // 的 _tickNeeded / onScreenStateChanged）。
-        if (FloatingLyricService.screenOn) invalidate()
+        // 熄屏由 screenReceiver 调 stopKaraokeTick() 移除调度；这里再过一次
+        // 门控，兜住熄屏瞬间已经在队列里的那一拍，避免它继续自续 32ms。
+        if (!KaraokeTickGate.shouldSchedule(
+                karaokeActive, karaokePaused, FloatingLyricService.screenOn
+            )
+        ) return@Runnable
+        invalidate()
+        scheduleKaraokeTick()
+    }
+
+    /// 熄屏停表：只移除 32ms 重绘调度，保留基准位置与 active/paused 状态
+    /// （estimatedKaraokePos 仍按 elapsedRealtime 推进，亮屏恢复调度即可续上）。
+    fun stopKaraokeTick() {
+        removeCallbacks(karaokeTickRunnable)
+    }
+
+    /// 亮屏恢复调度：不重设基准、不调用 onKaraokePositionSync。
+    /// lastPlaybackPosition 是 Dart 熄屏前推来的旧值，拿它同步会因偏差
+    /// >150ms 把基准拉回旧位置导致逐字回跳；基准交给下一次 Dart 进度同步。
+    fun resumeKaraokeTick() {
+        if (!karaokeActive || karaokePaused) return
+        // 亮屏首帧立即按 elapsedRealtime 估算重绘，随后恢复 32ms 连续调度。
+        invalidate()
         scheduleKaraokeTick()
     }
 
@@ -1719,14 +2157,18 @@ class GradientTextView(context: Context) : TextView(context) {
     }
 
     private fun scheduleKaraokeTick() {
-        if (!karaokeActive || karaokePaused) return
+        // 熄屏 / 暂停 / 非逐字行都不排下一拍；熄屏后亮屏由 resumeKaraokeTick 恢复。
+        if (!KaraokeTickGate.shouldSchedule(
+                karaokeActive, karaokePaused, FloatingLyricService.screenOn
+            )
+        ) return
         removeCallbacks(karaokeTickRunnable)
         // 平滑逐字 sweep：旧实现只在**字边界** postDelayed 一次，两帧之间
         // 没有任何重绘，sungKaraokeWidth 的当前字线性插值根本没机会显示 ——
         // 视觉上就是一个字一个字硬跳（用户反馈"像蹦出来的"）。
         // 改为卡拉OK进行中固定 ~30fps 连续重绘；插值本身是精确的，
-        // 30fps 扫过单个字（200~500ms 宽）完全平滑。熄屏时 tick runnable
-        // 会跳过 invalidate，暂停时这里直接 return，均无空转。
+        // 30fps 扫过单个字（200~500ms 宽）完全平滑。熄屏时 scheduleKaraokeTick
+        // 门控直接 return，暂停时同样 return，均无空转。
         postDelayed(karaokeTickRunnable, 32)
     }
 
@@ -1788,6 +2230,16 @@ class GradientTextView(context: Context) : TextView(context) {
 
     override fun onDraw(canvas: Canvas) {
         val width = measuredWidth.toFloat()
+
+        // 副行纯色模式：不建 shader、不参与二分色，整行按固定色绘制后返回
+        solidColor?.let { color ->
+            val savedTextColor = currentTextColor
+            setTextColor(color)
+            paint.shader = null
+            super.onDraw(canvas)
+            setTextColor(savedTextColor)
+            return
+        }
 
         // 只画文字本身：已唱用渐变色，未唱用未唱色。不描边、不投影、不铺底板
         // —— 用户要求去掉一切多余样式，可读性交给「不透明度」这一项设置。

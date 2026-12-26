@@ -874,6 +874,22 @@ class MainActivity : FlutterActivity() {
                     // 丢失（restoreFloatingFromNative 用它判断是否恢复悬浮窗推送）。
                     result.success(FloatingLyricService.isRunning && FloatingLyricService.viewAdded)
                 }
+                // ===== 悬浮窗状态栏歌词（自定义面板） =====
+                "setStatusBarLyricMode" -> {
+                    result.success(
+                        FloatingLyricChannel.applyStatusBarMode(
+                            this, call.argument<Boolean>("enabled") ?: false
+                        )
+                    )
+                }
+                "setStatusBarLyricConfig" -> {
+                    FloatingLyricChannel.applyStatusBarConfig(this, call)
+                    result.success(true)
+                }
+                "setStatusBarLyricVisibility" -> {
+                    FloatingLyricChannel.applyStatusBarVisibility(call)
+                    result.success(true)
+                }
                 "setDesktopLyricConfig" -> {
                     // 窗口不在时不再把服务拉起来：设置页「锁定歌词」等配置推送
                     // 此前会无条件 startService，把一个谁都不会往里推词的空窗口
