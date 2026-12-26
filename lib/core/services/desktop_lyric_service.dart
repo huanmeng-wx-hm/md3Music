@@ -122,6 +122,33 @@ class DesktopLyricService {
   bool _enabled = false;
   bool get enabled => _enabled;
 
+  // ===== 悬浮窗状态栏歌词（自定义面板） =====
+  // 状态栏歌词是桌面歌词悬浮窗的「酷狗式顶部单行」形态，共用同一服务与推词链。
+  bool _sblEnabled = false;
+  bool get statusBarMode => _sblEnabled;
+  int _sblXPercent = 55;
+  int get sblXPercent => _sblXPercent;
+  int _sblYPx = 2;
+  int get sblYPx => _sblYPx;
+  int _sblWidthDp = 150;
+  int get sblWidthDp => _sblWidthDp;
+  double _sblFontDp = 13.0;
+  double get sblFontDp => _sblFontDp;
+  int _sblColor = 0xFF5BC8FF;
+  int get sblColor => _sblColor;
+  bool _sblOutline = false;
+  bool get sblOutline => _sblOutline;
+  bool _sblAlignLeft = false;
+  bool get sblAlignLeft => _sblAlignLeft;
+  bool _sblHideTranslation = false;
+  bool get sblHideTranslation => _sblHideTranslation;
+  bool _sblHideInPlayer = false;
+  bool get sblHideInPlayer => _sblHideInPlayer;
+  // 播放页是否在前台：由 full_player / full_player_am 的 initState/dispose 驱动。
+  bool _playerPageVisible = false;
+  int _playerPageCount = 0;
+
+
   // 蓝牙歌词开关：独立于悬浮窗。ColorOS SystemUI 与 AVRCP 共用 MediaSession，
   // 4.0 接入后原生端必须保持稳定 title/artist，因此不再用该通道改写会话身份。
   bool _bluetoothLyricEnabled = false;
@@ -573,6 +600,8 @@ class DesktopLyricService {
     MediaNotificationService.onConfigChanged = (config) {
       _onNativeConfigChanged(config);
     };
+    // 启动时把持久化过的状态栏歌词配置同步给原生（服务重建后 onCreate 也读它）。
+    unawaited(_initStatusBarLyric());
     MediaNotificationService.onScreenStateChanged = (on) {
       _screenOn = on;
       _syncNativeSyncProbeInterval();
@@ -1534,6 +1563,7 @@ class DesktopLyricService {
     _customStart = await _settings.getDesktopLyricCustomGradStart();
     _customEnd = await _settings.getDesktopLyricCustomGradEnd();
     _customUnplayed = await _settings.getDesktopLyricCustomUnplayed();
+    await _loadStatusBarConfig();
   }
 
   Future<void> _pushConfig() async {
@@ -1555,6 +1585,162 @@ class DesktopLyricService {
         'customUnplayed': _customUnplayed,
       });
     } catch (_) {}
+  }
+
+
+  // ===== 悬浮窗状态栏歌词：配置下发与即时生效 =====
+
+  Future<void> _loadStatusBarConfig() async {
+    _sblEnabled = await _settings.getSblEnabled();
+    _sblXPercent = await _settings.getSblXPercent();
+    _sblYPx = await _settings.getSblYPx();
+    _sblWidthDp = await _settings.getSblWidthDp();
+    _sblFontDp = await _settings.getSblFontDp();
+    _sblColor = await _settings.getSblColor();
+    _sblOutline = await _settings.getSblOutline();
+    _sblAlignLeft = await _settings.getSblAlignLeft();
+    _sblHideTranslation = await _settings.getSblHideTranslation();
+    _sblHideInPlayer = await _settings.getSblHideInPlayer();
+    _notify();
+  }
+
+  /// App 启动时同步一次：把开关回灌原生偏好（服务被系统重建时 onCreate 读它），
+  /// 并把外观配置与可见性推给当前服务实例。
+  Future<void> _initStatusBarLyric() async {
+    await _loadStatusBarConfig();
+    if (_sblEnabled) {
+      try {
+        await _channel.invokeMethod('setStatusBarLyricMode', {'enabled': true});
+      } catch (_) {}
+    }
+    unawaited(_pushStatusBarAppearance());
+    unawaited(_pushStatusBarVisibility());
+  }
+
+  Future<void> _pushStatusBarAppearance() async {
+    try {
+      await _channel.invokeMethod('setStatusBarLyricConfig', {
+        'sblXPercent': _sblXPercent,
+        'sblYPx': _sblYPx,
+        'sblWidthDp': _sblWidthDp,
+        'sblFontDp': _sblFontDp,
+        'sblColor': _sblColor,
+        'sblOutline': _sblOutline,
+        'sblAlignLeft': _sblAlignLeft,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _pushStatusBarVisibility() async {
+    if (!_sblEnabled) return;
+    try {
+      await _channel.invokeMethod('setStatusBarLyricVisibility', {
+        'hidden': _sblHideInPlayer && _playerPageVisible,
+      });
+    } catch (_) {}
+  }
+
+  /// 总开关：状态栏歌词依附桌面歌词悬浮窗，未开时先自动开启桌面歌词。
+  Future<bool> setStatusBarMode(bool enabled) async {
+    if (!_enabled) {
+      await enable();
+      if (!_enabled) return false;
+    }
+    bool ok;
+    try {
+      ok = await _channel.invokeMethod<bool>('setStatusBarLyricMode',
+              {'enabled': enabled}) ??
+          false;
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      showToast('顶部窗口切换失败，请检查悬浮窗权限');
+      return false;
+    }
+    _sblEnabled = enabled;
+    await _settings.setSblEnabled(enabled);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+    unawaited(_pushStatusBarVisibility());
+    return true;
+  }
+
+  Future<void> setSblXPercent(int v) async {
+    _sblXPercent = v.clamp(0, 100);
+    await _settings.setSblXPercent(_sblXPercent);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblYPx(int v) async {
+    _sblYPx = v.clamp(0, 80);
+    await _settings.setSblYPx(_sblYPx);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblWidthDp(int v) async {
+    _sblWidthDp = v.clamp(60, 360);
+    await _settings.setSblWidthDp(_sblWidthDp);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblFontDp(double v) async {
+    _sblFontDp = v.clamp(8.0, 24.0).toDouble();
+    await _settings.setSblFontDp(_sblFontDp);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblColor(int v) async {
+    _sblColor = v;
+    await _settings.setSblColor(v);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblOutline(bool v) async {
+    _sblOutline = v;
+    await _settings.setSblOutline(v);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblAlignLeft(bool v) async {
+    _sblAlignLeft = v;
+    await _settings.setSblAlignLeft(v);
+    _notify();
+    unawaited(_pushStatusBarAppearance());
+  }
+
+  Future<void> setSblHideTranslation(bool v) async {
+    _sblHideTranslation = v;
+    await _settings.setSblHideTranslation(v);
+    _notify();
+    // 当前行立即按新口径重推，不用等下一句。
+    _currentLineIndex = -2;
+    _onTick();
+  }
+
+  Future<void> setSblHideInPlayer(bool v) async {
+    _sblHideInPlayer = v;
+    await _settings.setSblHideInPlayer(v);
+    _notify();
+    unawaited(_pushStatusBarVisibility());
+  }
+
+  /// 播放页进出时调用；用计数消化「拖拽覆盖层与路由短暂并存」的双实例，
+  /// 只在开了「在播放界面隐藏」时才真正下发隐藏。
+  void setPlayerPageVisible(bool visible) {
+    _playerPageCount = visible
+        ? _playerPageCount + 1
+        : (_playerPageCount - 1).clamp(0, 1 << 30);
+    final next = _playerPageCount > 0;
+    if (_playerPageVisible == next) return;
+    _playerPageVisible = next;
+    unawaited(_pushStatusBarVisibility());
   }
 
   static const _channel = MethodChannel('com.md3music.md3music/floating_lyric');
@@ -1752,10 +1938,29 @@ class DesktopLyricService {
       } else {
         _lastLineSwitchAt = now;
         _currentLineIndex = newIndex;
-        final line = newIndex >= 0 ? _lines[newIndex] : null;
+        var line = newIndex >= 0 ? _lines[newIndex] : null;
+        var showIndex = newIndex;
+        // 「状态栏歌词不显示翻译」：增强 LRC 把翻译写成同时间戳独立行，
+        // 选行会落到后一行（翻译），这里回退到同时间戳的第一行（原文）。
+        if (_sblEnabled && _sblHideTranslation && showIndex >= 0) {
+          final t = _lines[showIndex].startTime;
+          while (showIndex > 0 && _lines[showIndex - 1].startTime == t) {
+            showIndex--;
+          }
+          line = _lines[showIndex];
+        }
         final current = line?.text ?? '';
-        final next = (_doubleLine && newIndex + 1 < _lines.length)
-            ? _lines[newIndex + 1].text
+        final baseIndex = showIndex >= 0 ? showIndex : newIndex;
+        var nextIndex = baseIndex + 1;
+        if (_sblEnabled && _sblHideTranslation && baseIndex >= 0) {
+          final t = _lines[baseIndex].startTime;
+          while (nextIndex < _lines.length &&
+              _lines[nextIndex].startTime == t) {
+            nextIndex++;
+          }
+        }
+        final next = (_doubleLine && nextIndex < _lines.length)
+            ? _lines[nextIndex].text
             : '';
         // KRC 逐字：行切换时一次推送整行字级时间戳 + 当时的播放位置，
         // 原生按本地时钟自驱动逐字推进（每字边界一次 invalidate），
