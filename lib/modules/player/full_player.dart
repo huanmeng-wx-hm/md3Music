@@ -867,6 +867,8 @@ class _FullPlayerState extends State<FullPlayer>
   @override
   void initState() {
     super.initState();
+    // 状态栏歌词「在播放界面隐藏」：播放页计数 +1（拖拽覆盖层可短暂并存）
+    DesktopLyricService.instance.setPlayerPageVisible(true);
     if (kTvBuild) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _tvAutofocusDone = true;
@@ -1407,6 +1409,7 @@ class _FullPlayerState extends State<FullPlayer>
 
   @override
   void dispose() {
+    DesktopLyricService.instance.setPlayerPageVisible(false);
     if (kTvBuild && !widget.dockMode) {
       TvPlayerBackFallback.instance.unregister(_tvHandleBackFallback);
     }

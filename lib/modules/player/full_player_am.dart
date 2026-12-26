@@ -519,6 +519,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
   @override
   void initState() {
     super.initState();
+    // 状态栏歌词「在播放界面隐藏」：播放页计数 +1（拖拽覆盖层可短暂并存）
+    DesktopLyricService.instance.setPlayerPageVisible(true);
     if (kTvBuild && !widget.dockMode) {
       // tv: 注册全局返回键兜底（见 [TvPlayerBackFallback]）——焦点丢回路由
       // FocusScope 时页内拦截器收不到按键，由 `_handleTvBack` 在 pop 前咨询本页。
@@ -1127,6 +1129,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
 
   @override
   void dispose() {
+    DesktopLyricService.instance.setPlayerPageVisible(false);
     _pendingEntryAnimation?.removeStatusListener(_onEntryAnimationStatus);
     if (kTvBuild && !widget.dockMode) {
       TvPlayerBackFallback.instance.unregister(_tvHandleBackFallback);
