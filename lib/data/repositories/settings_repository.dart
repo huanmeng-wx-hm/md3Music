@@ -1209,6 +1209,127 @@ class SettingsRepository {
     );
   }
 
+  // ===== 悬浮窗状态栏歌词（自定义面板） =====
+  // 键名统一 settings_sbl_ 前缀，命中 resetAllSettingsToDefaults 的前缀清理表。
+  // 数值范围与原生 FloatingLyricService 的钳制保持一致，两处要改一起改。
+  static const String _keySblEnabled = 'settings_sbl_enabled';
+  static const String _keySblXPercent = 'settings_sbl_x_percent';
+  static const String _keySblYPx = 'settings_sbl_y_px';
+  static const String _keySblWidthDp = 'settings_sbl_width_dp';
+  static const String _keySblFontDp = 'settings_sbl_font_dp';
+  static const String _keySblColor = 'settings_sbl_color';
+  static const String _keySblOutline = 'settings_sbl_outline';
+  static const String _keySblAlignLeft = 'settings_sbl_align_left';
+  static const String _keySblHideTranslation = 'settings_sbl_hide_translation';
+  static const String _keySblHideInPlayer = 'settings_sbl_hide_in_player';
+
+  static const int kSblXPercentDefault = 55;
+  static const int kSblYPxDefault = 2;
+  static const int kSblWidthDpDefault = 150;
+  static const double kSblFontDpDefault = 13.0;
+  static const int kSblColorDefault = 0xFF5BC8FF;
+
+  Future<bool> getSblEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySblEnabled) ?? false;
+  }
+
+  Future<void> setSblEnabled(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySblEnabled, v);
+  }
+
+  Future<int> getSblXPercent() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keySblXPercent) ?? kSblXPercentDefault).clamp(0, 100);
+  }
+
+  Future<void> setSblXPercent(int v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keySblXPercent, v.clamp(0, 100));
+  }
+
+  Future<int> getSblYPx() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keySblYPx) ?? kSblYPxDefault).clamp(0, 80);
+  }
+
+  Future<void> setSblYPx(int v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keySblYPx, v.clamp(0, 80));
+  }
+
+  Future<int> getSblWidthDp() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getInt(_keySblWidthDp) ?? kSblWidthDpDefault).clamp(60, 360);
+  }
+
+  Future<void> setSblWidthDp(int v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keySblWidthDp, v.clamp(60, 360));
+  }
+
+  Future<double> getSblFontDp() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getDouble(_keySblFontDp) ?? kSblFontDpDefault)
+        .clamp(8.0, 24.0).toDouble();
+  }
+
+  Future<void> setSblFontDp(double v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_keySblFontDp, v.clamp(8.0, 24.0).toDouble());
+  }
+
+  Future<int> getSblColor() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keySblColor) ?? kSblColorDefault;
+  }
+
+  Future<void> setSblColor(int v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keySblColor, v);
+  }
+
+  Future<bool> getSblOutline() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySblOutline) ?? false;
+  }
+
+  Future<void> setSblOutline(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySblOutline, v);
+  }
+
+  Future<bool> getSblAlignLeft() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySblAlignLeft) ?? false;
+  }
+
+  Future<void> setSblAlignLeft(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySblAlignLeft, v);
+  }
+
+  Future<bool> getSblHideTranslation() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySblHideTranslation) ?? false;
+  }
+
+  Future<void> setSblHideTranslation(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySblHideTranslation, v);
+  }
+
+  Future<bool> getSblHideInPlayer() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySblHideInPlayer) ?? false;
+  }
+
+  Future<void> setSblHideInPlayer(bool v) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySblHideInPlayer, v);
+  }
+
   // ===== 小米 CarWith（车机互联）=====
   // 「跟随CarWith」主题开关。键名带 settings_ 前缀以命中 resetAllSettingsToDefaults
   // 的前缀清理表。读取方为 CarWithService（主题覆盖值 themeOverride 的单一数据源），
